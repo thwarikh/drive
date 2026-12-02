@@ -32,7 +32,9 @@ class UploadProgressDialog(QDialog):
         self._current_op_id: str | None = None
         self._start_time: float = time.monotonic()
 
-        self.setWindowTitle("Telegram Drive — Uploading")
+        self._is_download = False
+
+        self.setWindowTitle("Telegram Drive — Transferring")
         self.setFixedSize(440, 165)
         self.setWindowFlags(
             Qt.WindowType.Window
@@ -91,9 +93,15 @@ class UploadProgressDialog(QDialog):
         if self._current_op_id != op_id:
             self._current_op_id = op_id
             self._start_time = time.monotonic()
+            self._is_download = status == "downloading"
+
+        if status == "downloading":
+            self._is_download = True
 
         if status == "completed":
-            self.header_lbl.setText("Upload Complete")
+            self.header_lbl.setText(
+                "Download Complete" if self._is_download else "Upload Complete"
+            )
             self.file_lbl.setText(file_name)
             self.bar.setValue(100)
             self.stats_lbl.setText(f"{_fmt_mb(total)} / {_fmt_mb(total)} — Done")
@@ -101,7 +109,9 @@ class UploadProgressDialog(QDialog):
             return
 
         if status == "failed":
-            self.header_lbl.setText("Upload Failed")
+            self.header_lbl.setText(
+                "Download Failed" if self._is_download else "Upload Failed"
+            )
             self.file_lbl.setText(file_name)
             QTimer.singleShot(2500, self.hide)
             return
@@ -114,8 +124,12 @@ class UploadProgressDialog(QDialog):
             self.show()
             return
 
-        # uploading
-        self.header_lbl.setText("Uploading to Telegram Drive...")
+        # uploading or downloading
+        self.header_lbl.setText(
+            "Downloading from Telegram Drive..."
+            if self._is_download
+            else "Uploading to Telegram Drive..."
+        )
         self.file_lbl.setText(file_name)
         pct = int((sent / total) * 100) if total > 0 else 0
         self.bar.setValue(min(pct, 99))

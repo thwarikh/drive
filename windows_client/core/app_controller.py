@@ -157,9 +157,14 @@ class AppController:
                     db=self.db,
                     telegram_client=self.tg_client,
                     max_cache_bytes=self.settings.max_cache_bytes,
+                    on_progress=self.on_upload_progress,
                 )
+                cleared = self.cache_manager.clear_all_on_startup()
+                if cleared:
+                    logger.info("Cleared %d cached file(s) on startup", cleared)
             else:
                 self.cache_manager.telegram_client = self.tg_client
+                self.cache_manager.on_progress = self.on_upload_progress
 
             commit_fn = self.cloud_client.create_file if self.cloud_client else None
             if not self.upload_engine:

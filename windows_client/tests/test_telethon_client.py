@@ -38,10 +38,17 @@ def test_cache_manager_uses_download_to_path_for_mtproto(tmp_path: Path) -> None
 
         mock_tg.download_to_path.side_effect = fake_download_to_path
 
-        cache = CacheManager(cache_dir=tmp_path / "cache", db=db, telegram_client=mock_tg)
+        events: list[tuple[str, str, int, int, str]] = []
+        cache = CacheManager(
+            cache_dir=tmp_path / "cache",
+            db=db,
+            telegram_client=mock_tg,
+            on_progress=lambda fid, name, done, total, st: events.append((fid, name, done, total, st)),
+        )
         rec = {
             "id": "file-mt-1",
             "name": "video.mp4",
+            "size_bytes": len(payload),
             "sha256": sha,
             "telegram_channel_id": "-100999",
             "telegram_message_id": 88,
@@ -51,5 +58,13 @@ def test_cache_manager_uses_download_to_path_for_mtproto(tmp_path: Path) -> None
         assert cache.read_range(rec, 8, 13) == b"2GB streaming"
         assert mock_tg.download_to_path.call_count == 1
         assert cache.is_cached("file-mt-1", 1)
+        assert any(e[4] == "downloading" for e in events)
+        assert events[-1][4] == "completed"
+
+        # Auto-delete cache on startup/restart
+        removed = cache.clear_all_on_startup()
+        assert removed == 1
+        assert not cache.is_cached("file-mt-1", 1)
+        assert cache.cache_usage_bytes() == 0
     finally:
         db.close()

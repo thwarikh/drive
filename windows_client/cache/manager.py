@@ -27,12 +27,14 @@ class CacheManager:
         db: LocalDatabase,
         telegram_client: TelegramLocalClient,
         max_cache_bytes: int = 10 * 1024 * 1024 * 1024,
+        on_progress: Callable[[str, str, int, int, str], None] | None = None,
     ) -> None:
         self.cache_dir = cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.db = db
         self.telegram_client = telegram_client
         self.max_cache_bytes = max_cache_bytes
+        self.on_progress = on_progress
         self._file_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         self._pinned_files: set[str] = set()
@@ -80,6 +82,18 @@ class CacheManager:
             dest_path = self.cache_path_for(file_id)
             part_path = dest_path.with_suffix(".bin.part")
             expected_sha = file_rec.get("sha256", "")
+            expected_size = int(file_rec.get("size_bytes", 0) or 0)
+
+            def _dl_cb(done: int, total: int) -> None:
+                if progress_callback:
+                    progress_callback(done, total)
+                if self.on_progress:
+                    self.on_progress(
+                        file_id, file_rec["name"], done, total or expected_size, "downloading"
+                    )
+
+            if self.on_progress:
+                self.on_progress(file_id, file_rec["name"], 0, expected_size, "downloading")
 
             try:
                 if (
@@ -92,7 +106,7 @@ class CacheManager:
                         channel_id=str(file_rec["telegram_channel_id"]),
                         message_id=int(file_rec["telegram_message_id"]),
                         dest_path=part_path,
-                        progress_callback=progress_callback,
+                        progress_callback=_dl_cb,
                     )
                     hasher = hashlib.sha256()
                     copied = 0
@@ -132,9 +146,14 @@ class CacheManager:
 
                 part_path.replace(dest_path)
             except Exception:
+                if self.on_progress:
+                    self.on_progress(file_id, file_rec["name"], 0, expected_size, "failed")
                 if part_path.exists():
                     part_path.unlink(missing_ok=True)
                 raise
+
+            if self.on_progress:
+                self.on_progress(file_id, file_rec["name"], copied, copied, "completed")
 
             self.db.upsert_cache_entry(
                 file_id=file_id,
@@ -197,6 +216,18 @@ class CacheManager:
                 path.unlink(missing_ok=True)
             self.db.delete_cache_entry(fid)
             removed += 1
+        return removed
+
+    def clear_all_on_startup(self) -> int:
+        """Delete all cached files and metadata on app startup/restart."""
+        removed = 0
+        for entry in self.db.list_cache_lru():
+            self.db.delete_cache_entry(entry["file_id"])
+            removed += 1
+        if self.cache_dir.is_dir():
+            for p in self.cache_dir.iterdir():
+                if p.is_file():
+                    p.unlink(missing_ok=True)
         return removed
 
     def cache_usage_bytes(self) -> int:

@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
 _PART_SIZE = 512 * 1024  # 512 KB (Telegram max chunk size)
-_PARALLEL_WORKERS = 6
+_PARALLEL_WORKERS = 8
 _PARALLEL_THRESHOLD = 1024 * 1024  # 1 MB
 
 

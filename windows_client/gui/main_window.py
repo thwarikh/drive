@@ -162,6 +162,8 @@ class MainWindow(QMainWindow):
         self.controller.on_upload_progress = self.upload_dialog.notify_progress
         if self.controller.upload_engine:
             self.controller.upload_engine.on_progress = self.upload_dialog.notify_progress
+        if self.controller.cache_manager:
+            self.controller.cache_manager.on_progress = self.upload_dialog.notify_progress
 
         self._refresh_timer = QTimer(self)
         self._refresh_timer.timeout.connect(self.refresh_live_views)
