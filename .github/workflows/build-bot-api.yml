@@ -1,0 +1,34 @@
+name: Build Telegram Local Bot API Server (Windows x64)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Clone tdlib/telegram-bot-api
+        run: |
+          git clone --recursive --depth 1 https://github.com/tdlib/telegram-bot-api.git bot-api
+
+      - name: Setup vcpkg dependencies
+        run: |
+          git clone --depth 1 https://github.com/Microsoft/vcpkg.git vcpkg
+          .\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+          .\vcpkg\vcpkg.exe install gperf:x64-windows openssl:x64-windows zlib:x64-windows
+
+      - name: Configure and Build Release
+        run: |
+          mkdir bot-api\build
+          cd bot-api\build
+          cmake -A x64 `
+            -DCMAKE_INSTALL_PREFIX:PATH="$PWD\..\install" `
+            -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$PWD\..\..\vcpkg\scripts\buildsystems\vcpkg.cmake" `
+            ..
+          cmake --build . --target install --config Release -j
+
+      - name: Upload telegram-bot-api.exe Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: telegram-bot-api-win-x64
+          path: bot-api/install/bin/*

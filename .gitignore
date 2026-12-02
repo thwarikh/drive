@@ -1,0 +1,30 @@
+# Python / Virtualenv / Build
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+*.spec
+
+# Node / Cloudflare
+cloud_backend/node_modules/
+cloud_backend/.wrangler/
+cloud_backend/dist/
+
+# Release & Binary Artifacts
+TelegramDrive_Release/
+deployment/bin/*.exe
+deployment/bin/*.dll
+deployment/redist/*.msi
+deployment/redist/*.exe
+
+# Local Secrets & Logs (Never commit)
+*.dpapi
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env
+.dev.vars

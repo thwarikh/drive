@@ -1,0 +1,825 @@
+"""PySide6 Windows 11 desktop interface and System Tray for Telegram Drive."""
+
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QAction, QIcon, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSpinBox,
+    QStackedWidget,
+    QStyle,
+    QSystemTrayIcon,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from windows_client.core.app_controller import AppController
+from windows_client.core.autostart import (
+    disable_autostart,
+    enable_autostart,
+    is_autostart_enabled,
+)
+from windows_client.gui.theme import DARK_QSS, LIGHT_QSS, detect_system_dark_mode
+from windows_client.telegram.client import TelegramLocalClient
+
+
+def _resolve_asset(filename: str) -> Path | None:
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        candidates.append(Path(sys._MEIPASS) / "windows_client" / "gui" / "assets" / filename)  # type: ignore[attr-defined]
+    candidates.append(Path(__file__).resolve().parent / "assets" / filename)
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+def _format_bytes(num: int) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if num < 1024:
+            return f"{num:.1f} {unit}" if unit != "B" else f"{num} B"
+        num /= 1024  # type: ignore[assignment]
+    return f"{num:.1f} PB"
+
+
+class MainWindow(QMainWindow):
+    """Main Telegram Drive desktop window with 10 navigation pages and tray integration."""
+
+    PAGES = [
+        "Dashboard",
+        "My Drive",
+        "Transfers",
+        "Recycle Bin",
+        "Devices",
+        "Telegram Connection",
+        "Synchronization",
+        "Cache Management",
+        "Settings",
+        "Logs and Diagnostics",
+    ]
+
+    def __init__(self, controller: AppController, *, log_file: Path | None = None) -> None:
+        super().__init__()
+        self.controller = controller
+        self.log_file = log_file or (controller.config.logs_dir / "app.log")
+        self.current_folder_id: str | None = None
+
+        self.setWindowTitle("Telegram Drive")
+        self.resize(1120, 720)
+        self._apply_theme(self.controller.settings.theme)
+
+        central = QWidget()
+        central.setObjectName("Central")
+        self.setCentralWidget(central)
+        root_layout = QHBoxLayout(central)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        sidebar_container = QWidget()
+        sidebar_container.setFixedWidth(220)
+        sidebar_layout = QVBoxLayout(sidebar_container)
+        sidebar_layout.setContentsMargins(0, 0, 0, 0)
+        sidebar_layout.setSpacing(0)
+
+        brand_bar = QHBoxLayout()
+        brand_bar.setContentsMargins(14, 14, 14, 10)
+        brand_bar.setSpacing(10)
+        logo_lbl = QLabel()
+        logo_path = _resolve_asset("logo_transparent.png")
+        if logo_path:
+            logo_lbl.setPixmap(
+                QPixmap(str(logo_path)).scaled(
+                    28, 28, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                )
+            )
+        brand_title = QLabel("Telegram Drive")
+        brand_title.setStyleSheet("font-size: 15px; font-weight: 700;")
+        brand_bar.addWidget(logo_lbl)
+        brand_bar.addWidget(brand_title)
+        brand_bar.addStretch()
+        sidebar_layout.addLayout(brand_bar)
+
+        self.sidebar = QListWidget()
+        self.sidebar.setObjectName("Sidebar")
+        for title in self.PAGES:
+            self.sidebar.addItem(title)
+        sidebar_layout.addWidget(self.sidebar, 1)
+        root_layout.addWidget(sidebar_container)
+
+        self.stack = QStackedWidget()
+        root_layout.addWidget(self.stack, 1)
+
+        self._build_dashboard_page()
+        self._build_drive_page()
+        self._build_transfers_page()
+        self._build_trash_page()
+        self._build_devices_page()
+        self._build_telegram_page()
+        self._build_sync_page()
+        self._build_cache_page()
+        self._build_settings_page()
+        self._build_logs_page()
+
+        self.sidebar.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.sidebar.setCurrentRow(0)
+
+        self._setup_tray()
+
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.timeout.connect(self.refresh_live_views)
+        self._refresh_timer.start(2500)
+        self.refresh_live_views()
+
+    def _apply_theme(self, theme: str) -> None:
+        if theme == "dark" or (theme == "system" and detect_system_dark_mode()):
+            self.setStyleSheet(DARK_QSS)
+        else:
+            self.setStyleSheet(LIGHT_QSS)
+
+    def _setup_tray(self) -> None:
+        ico_path = _resolve_asset("telegram_drive.ico") or _resolve_asset("logo_transparent.png")
+        icon = QIcon(str(ico_path)) if ico_path else self.style().standardIcon(QStyle.StandardPixmap.SP_DriveHDIcon)
+        self.setWindowIcon(icon)
+        QApplication.setWindowIcon(icon)
+        self.tray = QSystemTrayIcon(icon, self)
+        menu = QMenu()
+
+        open_act = QAction("Open Telegram Drive", self)
+        open_act.triggered.connect(self._show_window)
+        menu.addAction(open_act)
+
+        mount_act = QAction("Mount / Remount Drive", self)
+        mount_act.triggered.connect(self._toggle_mount)
+        menu.addAction(mount_act)
+
+        sync_act = QAction("Sync Now", self)
+        sync_act.triggered.connect(self._sync_now)
+        menu.addAction(sync_act)
+
+        menu.addSeparator()
+        exit_act = QAction("Exit", self)
+        exit_act.triggered.connect(self._exit_app)
+        menu.addAction(exit_act)
+
+        self.tray.setContextMenu(menu)
+        self.tray.setToolTip("Telegram Drive")
+        self.tray.activated.connect(
+            lambda reason: self._show_window()
+            if reason == QSystemTrayIcon.ActivationReason.DoubleClick
+            else None
+        )
+        self.tray.show()
+
+    def _show_window(self) -> None:
+        self.showNormal()
+        self.activateWindow()
+
+    def _exit_app(self) -> None:
+        self.controller.shutdown()
+        QApplication.quit()
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        event.ignore()
+        self.hide()
+        self.tray.showMessage(
+            "Telegram Drive",
+            "Running in the system tray. Right-click the tray icon to exit.",
+            QSystemTrayIcon.MessageIcon.Information,
+            2500,
+        )
+
+    # --- 1. Dashboard ---
+
+    def _build_dashboard_page(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(16)
+
+        header = QLabel("Dashboard")
+        header.setObjectName("PageTitle")
+        layout.addWidget(header)
+
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        self.dash_labels: dict[str, QLabel] = {}
+        cards = [
+            ("drive_status", "Mounted Drive"),
+            ("tg_status", "Telegram Status"),
+            ("cloud_status", "Cloud Metadata"),
+            ("file_count", "Stored Files"),
+            ("folder_count", "Stored Folders"),
+            ("pending_ops", "Pending Operations"),
+            ("cache_usage", "Cache Usage"),
+            ("last_sync", "Last Sync"),
+        ]
+        for idx, (key, title) in enumerate(cards):
+            card = QFrame()
+            card.setObjectName("Card")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(16, 14, 16, 14)
+            cl.setSpacing(6)
+            t_lbl = QLabel(title)
+            t_lbl.setObjectName("CardTitle")
+            v_lbl = QLabel("—")
+            v_lbl.setObjectName("CardValue")
+            cl.addWidget(t_lbl)
+            cl.addWidget(v_lbl)
+            grid.addWidget(card, idx // 4, idx % 4)
+            self.dash_labels[key] = v_lbl
+
+        layout.addLayout(grid)
+
+        actions = QHBoxLayout()
+        self.mount_btn = QPushButton("Mount T: Drive")
+        self.mount_btn.clicked.connect(self._toggle_mount)
+        open_exp = QPushButton("Open in File Explorer")
+        open_exp.setProperty("class", "Secondary")
+        open_exp.clicked.connect(self._open_explorer)
+        sync_btn = QPushButton("Sync Now")
+        sync_btn.setProperty("class", "Secondary")
+        sync_btn.clicked.connect(self._sync_now)
+
+        actions.addWidget(self.mount_btn)
+        actions.addWidget(open_exp)
+        actions.addWidget(sync_btn)
+        actions.addStretch()
+        layout.addLayout(actions)
+        layout.addStretch()
+        self.stack.addWidget(page)
+
+    # --- 2. My Drive ---
+
+    def _build_drive_page(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 24, 24, 24)
+
+        top = QHBoxLayout()
+        title = QLabel("My Drive")
+        title.setStyleSheet("font-size: 20px; font-weight: 700;")
+        up_btn = QPushButton("Root")
+        up_btn.setProperty("class", "Secondary")
+        up_btn.clicked.connect(lambda: self._load_drive_folder(None))
+        new_folder_btn = QPushButton("New Folder")
+        new_folder_btn.clicked.connect(self._create_folder_prompt)
+        upload_btn = QPushButton("Upload File")
+        upload_btn.clicked.connect(self._upload_file_prompt)
+
+        top.addWidget(title)
+        top.addStretch()
+        top.addWidget(up_btn)
+        top.addWidget(new_folder_btn)
+        top.addWidget(upload_btn)
+        layout.addLayout(top)
+
+        self.drive_table = QTableWidget(0, 4)
+        self.drive_table.setHorizontalHeaderLabels(["Name", "Type", "Size", "Updated"])
+        self.drive_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.drive_table.doubleClicked.connect(self._on_drive_double_click)
+        layout.addWidget(self.drive_table)
+        self.stack.addWidget(page)
+
+    # --- 3. Transfers ---
+
+    def _build_transfers_page(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.addWidget(QLabel("Transfers", styleSheet="font-size: 20px; font-weight: 700;"))
+        self.transfers_table = QTableWidget(0, 5)
+        self.transfers_table.setHorizontalHeaderLabels(["Operation", "Entity", "Action", "Status", "Retries"])
+        self.transfers_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.transfers_table)
+        self.stack.addWidget(page)
+
+    # --- 4. Recycle Bin ---
+
+    def _build_trash_page(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 24, 24, 24)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Recycle Bin", styleSheet="font-size: 20px; font-weight: 700;"))
+        top.addStretch()
+        refresh_btn = QPushButton("Refresh")
+        refresh_btn.setProperty("class", "Secondary")
+        refresh_btn.clicked.connect(self._refresh_trash)
+        top.addWidget(refresh_btn)
+        layout.addLayout(top)
+
+        self.trash_table = QTableWidget(0, 4)
+        self.trash_table.setHorizontalHeaderLabels(["Name", "Type", "Size", "Deleted At"])
+        self.trash_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.trash_table)
+        self.stack.addWidget(page)
+
+    # --- 5. Devices ---
+
+    def _build_devices_page(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 24, 24, 24)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Connected Devices", styleSheet="font-size: 20px; font-weight: 700;"))
+        top.addStretch()
+        ref = QPushButton("Refresh Devices")
+        ref.setProperty("class", "Secondary")
+        ref.clicked.connect(self._refresh_devices)
+        top.addWidget(ref)
+        layout.addLayout(top)
+
+        self.devices_table = QTableWidget(0, 4)
+        self.devices_table.setHorizontalHeaderLabels(["Device Name", "OS", "Status", "Last Seen"])
+        self.devices_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.devices_table)
+        self.stack.addWidget(page)
+
+    # --- 6. Telegram Connection ---
+
+    def _build_telegram_page(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.addWidget(QLabel("Telegram Connection Setup", styleSheet="font-size: 20px; font-weight: 700;"))
+
+        guide = QLabel(
+            "1. Create a bot via @BotFather and paste the Bot Token.\n"
+            "2. Enter API ID & API Hash from https://my.telegram.org (developer credentials, no phone login).\n"
+            "3. Add the bot as an Administrator to your Private Channel and enter the Channel ID (e.g., -100...)."
+        )
+        guide.setWordWrap(True)
+        layout.addWidget(guide)
+
+        form = QFormLayout()
+        secrets = self.controller.load_secrets()
+        self.tg_token_edit = QLineEdit(str(secrets.get("bot_token", "")))
+        self.tg_token_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.tg_api_id_edit = QLineEdit(str(secrets.get("api_id", "")))
+        self.tg_api_hash_edit = QLineEdit(str(secrets.get("api_hash", "")))
+        self.tg_api_hash_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.tg_channel_edit = QLineEdit(self.controller.settings.telegram_channel_id)
+        self.tg_exe_edit = QLineEdit(self.controller.settings.local_bot_api_exe)
+
+        form.addRow("Bot Token:", self.tg_token_edit)
+        form.addRow("API ID:", self.tg_api_id_edit)
+        form.addRow("API Hash:", self.tg_api_hash_edit)
+        form.addRow("Private Channel ID:", self.tg_channel_edit)
+        form.addRow("Local Bot API Binary:", self.tg_exe_edit)
+        layout.addLayout(form)
+
+        btns = QHBoxLayout()
+        save_btn = QPushButton("Save Credentials (DPAPI)")
+        save_btn.clicked.connect(self._save_telegram_settings)
+        test_btn = QPushButton("Test Telegram Connection")
+        test_btn.setProperty("class", "Secondary")
+        test_btn.clicked.connect(self._test_telegram_connection)
+        btns.addWidget(save_btn)
+        btns.addWidget(test_btn)
+        btns.addStretch()
+        layout.addLayout(btns)
+        layout.addStretch()
+        self.stack.addWidget(page)
+
+    # --- 7. Synchronization ---
+
+    def _build_sync_page(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.addWidget(QLabel("Cloudflare Metadata Synchronization", styleSheet="font-size: 20px; font-weight: 700;"))
+
+        form = QFormLayout()
+        self.cloud_url_edit = QLineEdit(self.controller.settings.cloud_api_url)
+        self.cloud_url_edit.setPlaceholderText("https://telegram-drive-metadata.<subdomain>.workers.dev")
+        self.sync_email_edit = QLineEdit()
+        self.sync_email_edit.setPlaceholderText("admin@example.com")
+        self.sync_password_edit = QLineEdit()
+        self.sync_password_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.sync_device_edit = QLineEdit(socket.gethostname())
+        self.sync_interval_spin = QSpinBox()
+        self.sync_interval_spin.setRange(5, 300)
+        self.sync_interval_spin.setValue(self.controller.settings.sync_interval_seconds)
+        self.sync_cursor_lbl = QLabel("0")
+        form.addRow("Cloudflare Worker URL:", self.cloud_url_edit)
+        form.addRow("Workspace Email:", self.sync_email_edit)
+        form.addRow("Password:", self.sync_password_edit)
+        form.addRow("This PC Name:", self.sync_device_edit)
+        form.addRow("Sync Interval (seconds):", self.sync_interval_spin)
+        form.addRow("Current Sequence Cursor:", self.sync_cursor_lbl)
+        layout.addLayout(form)
+
+        btns = QHBoxLayout()
+        reg_btn = QPushButton("Register Workspace (First PC)")
+        reg_btn.clicked.connect(lambda: self._cloud_auth(register=True))
+        login_btn = QPushButton("Login This PC")
+        login_btn.clicked.connect(lambda: self._cloud_auth(register=False))
+        save_sync = QPushButton("Save Sync Settings")
+        save_sync.setProperty("class", "Secondary")
+        save_sync.clicked.connect(self._save_sync_settings)
+        now_btn = QPushButton("Sync Now")
+        now_btn.setProperty("class", "Secondary")
+        now_btn.clicked.connect(self._sync_now)
+        btns.addWidget(reg_btn)
+        btns.addWidget(login_btn)
+        btns.addWidget(save_sync)
+        btns.addWidget(now_btn)
+        btns.addStretch()
+        layout.addLayout(btns)
+        layout.addStretch()
+        self.stack.addWidget(page)
+
+    # --- 8. Cache Management ---
+
+    def _build_cache_page(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.addWidget(QLabel("Cache Management", styleSheet="font-size: 20px; font-weight: 700;"))
+
+        form = QFormLayout()
+        self.cache_dir_lbl = QLabel(str(self.controller.config.cache_dir))
+        self.cache_used_lbl = QLabel("0 B")
+        self.cache_limit_gb = QSpinBox()
+        self.cache_limit_gb.setRange(1, 500)
+        self.cache_limit_gb.setValue(max(1, self.controller.settings.max_cache_bytes // (1024**3)))
+        form.addRow("Cache Directory:", self.cache_dir_lbl)
+        form.addRow("Current Usage:", self.cache_used_lbl)
+        form.addRow("Max Cache Size (GB):", self.cache_limit_gb)
+        layout.addLayout(form)
+
+        btns = QHBoxLayout()
+        save_cache = QPushButton("Save Limit")
+        save_cache.clicked.connect(self._save_cache_limit)
+        clear_btn = QPushButton("Clear Unpinned Cache")
+        clear_btn.setProperty("class", "Danger")
+        clear_btn.clicked.connect(self._clear_cache)
+        btns.addWidget(save_cache)
+        btns.addWidget(clear_btn)
+        btns.addStretch()
+        layout.addLayout(btns)
+        layout.addStretch()
+        self.stack.addWidget(page)
+
+    # --- 9. Settings ---
+
+    def _build_settings_page(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.addWidget(QLabel("Application Settings", styleSheet="font-size: 20px; font-weight: 700;"))
+
+        form = QFormLayout()
+        self.drive_letter_edit = QLineEdit(self.controller.settings.drive_letter)
+        self.autostart_chk = QCheckBox("Start automatically after Windows login")
+        self.autostart_chk.setChecked(is_autostart_enabled() or self.controller.settings.auto_start)
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItems(["system", "light", "dark"])
+        cur_theme = self.controller.settings.theme
+        self.theme_combo.setCurrentText(
+            cur_theme if cur_theme in ("system", "light", "dark") else "system"
+        )
+        form.addRow("Virtual Drive Letter:", self.drive_letter_edit)
+        form.addRow("Startup:", self.autostart_chk)
+        form.addRow("Theme:", self.theme_combo)
+        layout.addLayout(form)
+
+        save_btn = QPushButton("Save Settings")
+        save_btn.clicked.connect(self._save_general_settings)
+        layout.addWidget(save_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addStretch()
+        self.stack.addWidget(page)
+
+    # --- 10. Logs and Diagnostics ---
+
+    def _build_logs_page(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 24, 24, 24)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Logs and Diagnostics", styleSheet="font-size: 20px; font-weight: 700;"))
+        top.addStretch()
+        ref = QPushButton("Refresh Logs")
+        ref.setProperty("class", "Secondary")
+        ref.clicked.connect(self._refresh_logs)
+        top.addWidget(ref)
+        layout.addLayout(top)
+
+        self.logs_view = QPlainTextEdit()
+        self.logs_view.setReadOnly(True)
+        layout.addWidget(self.logs_view)
+        self.stack.addWidget(page)
+
+    # --- Live Refresh & Actions ---
+
+    def refresh_live_views(self) -> None:
+        counts = self.controller.db.get_counts()
+        state = self.controller.db.get_sync_state()
+        cache_bytes = self.controller.db.get_total_cache_bytes()
+
+        self.dash_labels["drive_status"].setText(
+            f"Mounted ({self.controller.settings.drive_letter})"
+            if self.controller.is_mounted
+            else "Unmounted"
+        )
+        self.mount_btn.setText(
+            f"Unmount {self.controller.settings.drive_letter}"
+            if self.controller.is_mounted
+            else f"Mount {self.controller.settings.drive_letter}"
+        )
+        self.dash_labels["tg_status"].setText(
+            "Connected" if self.controller.telegram_connected else "Disconnected"
+        )
+        self.dash_labels["cloud_status"].setText(
+            "Connected" if self.controller.cloud_connected else "Not Configured"
+        )
+        self.dash_labels["file_count"].setText(str(counts["files"]))
+        self.dash_labels["folder_count"].setText(str(counts["folders"]))
+        self.dash_labels["pending_ops"].setText(str(counts["pending_operations"]))
+        self.dash_labels["cache_usage"].setText(_format_bytes(cache_bytes))
+        last_sync = int(state.get("last_sync_at") or 0)
+        self.dash_labels["last_sync"].setText(
+            datetime.fromtimestamp(last_sync).strftime("%H:%M:%S") if last_sync else "Never"
+        )
+
+        self.sync_cursor_lbl.setText(str(state.get("last_seq", 0)))
+        self.cache_used_lbl.setText(_format_bytes(cache_bytes))
+        self._load_drive_folder(self.current_folder_id)
+        self._refresh_transfers()
+
+    def _load_drive_folder(self, folder_id: str | None) -> None:
+        self.current_folder_id = folder_id
+        folders, files = self.controller.db.list_directory(folder_id)
+        self.drive_table.setRowCount(len(folders) + len(files))
+        row = 0
+        for fld in folders:
+            item = QTableWidgetItem(fld["name"])
+            item.setData(Qt.ItemDataRole.UserRole, ("folder", fld["id"]))
+            self.drive_table.setItem(row, 0, item)
+            self.drive_table.setItem(row, 1, QTableWidgetItem("Folder"))
+            self.drive_table.setItem(row, 2, QTableWidgetItem("—"))
+            self.drive_table.setItem(
+                row, 3, QTableWidgetItem(datetime.fromtimestamp(fld["updated_at"]).strftime("%Y-%m-%d %H:%M"))
+            )
+            row += 1
+        for fil in files:
+            item = QTableWidgetItem(fil["name"])
+            item.setData(Qt.ItemDataRole.UserRole, ("file", fil["id"]))
+            self.drive_table.setItem(row, 0, item)
+            self.drive_table.setItem(row, 1, QTableWidgetItem("File"))
+            self.drive_table.setItem(row, 2, QTableWidgetItem(_format_bytes(int(fil["size_bytes"]))))
+            self.drive_table.setItem(
+                row, 3, QTableWidgetItem(datetime.fromtimestamp(fil["updated_at"]).strftime("%Y-%m-%d %H:%M"))
+            )
+            row += 1
+
+    def _on_drive_double_click(self, index) -> None:
+        item = self.drive_table.item(index.row(), 0)
+        if not item:
+            return
+        kind, entity_id = item.data(Qt.ItemDataRole.UserRole)
+        if kind == "folder":
+            self._load_drive_folder(entity_id)
+
+    def _create_folder_prompt(self) -> None:
+        if not self.controller.cloud_client:
+            QMessageBox.information(self, "Cloud Required", "Configure Cloudflare sync first.")
+            return
+        from PySide6.QtWidgets import QInputDialog
+        name, ok = QInputDialog.getText(self, "New Folder", "Folder name:")
+        if ok and name.strip():
+            res = self.controller.cloud_client.create_folder(
+                name=name.strip(), parent_id=self.current_folder_id
+            )
+            self.controller.db.upsert_folder(res["folder"])
+            self._load_drive_folder(self.current_folder_id)
+
+    def _upload_file_prompt(self) -> None:
+        if not self.controller.upload_engine or not self.controller.settings.telegram_channel_id:
+            QMessageBox.information(self, "Setup Required", "Configure Telegram connection first.")
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Select File to Upload")
+        if path:
+            src = Path(path)
+            staging = self.controller.config.temp_dir / f"gui_{src.name}"
+            staging.write_bytes(src.read_bytes())
+            self.controller.upload_engine.enqueue_file(
+                folder_id=self.current_folder_id,
+                file_name=src.name,
+                temp_file_path=staging,
+                channel_id=self.controller.settings.telegram_channel_id,
+            )
+
+    def _refresh_transfers(self) -> None:
+        ops = self.controller.db.get_recoverable_operations()
+        self.transfers_table.setRowCount(len(ops))
+        for r, op in enumerate(ops):
+            self.transfers_table.setItem(r, 0, QTableWidgetItem(op["operation_id"][:8]))
+            self.transfers_table.setItem(r, 1, QTableWidgetItem(op["entity_id"][:8]))
+            self.transfers_table.setItem(r, 2, QTableWidgetItem(op["action"]))
+            self.transfers_table.setItem(r, 3, QTableWidgetItem(op["status"]))
+            self.transfers_table.setItem(r, 4, QTableWidgetItem(str(op["retry_count"])))
+
+    def _refresh_trash(self) -> None:
+        folders, files = self.controller.db.list_deleted()
+        self.trash_table.setRowCount(len(folders) + len(files))
+        r = 0
+        for item in folders + files:
+            self.trash_table.setItem(r, 0, QTableWidgetItem(item["name"]))
+            self.trash_table.setItem(r, 1, QTableWidgetItem("Folder" if "parent_id" in item else "File"))
+            self.trash_table.setItem(r, 2, QTableWidgetItem(_format_bytes(int(item.get("size_bytes", 0)))))
+            dt = item.get("deleted_at") or item.get("updated_at")
+            self.trash_table.setItem(r, 3, QTableWidgetItem(datetime.fromtimestamp(dt).strftime("%Y-%m-%d %H:%M")))
+            r += 1
+
+    def _refresh_devices(self) -> None:
+        if not self.controller.cloud_client:
+            return
+        try:
+            devices = self.controller.cloud_client.list_devices()
+            self.devices_table.setRowCount(len(devices))
+            for r, dev in enumerate(devices):
+                self.devices_table.setItem(r, 0, QTableWidgetItem(dev["device_name"]))
+                self.devices_table.setItem(r, 1, QTableWidgetItem(dev["os_version"]))
+                self.devices_table.setItem(r, 2, QTableWidgetItem("Revoked" if dev["is_revoked"] else "Active"))
+                self.devices_table.setItem(
+                    r, 3, QTableWidgetItem(datetime.fromtimestamp(dev["last_seen_at"]).strftime("%Y-%m-%d %H:%M"))
+                )
+        except Exception as exc:
+            QMessageBox.warning(self, "Error", str(exc))
+
+    def _toggle_mount(self) -> None:
+        try:
+            if self.controller.is_mounted:
+                self.controller.unmount()
+            else:
+                self.controller.mount()
+            self.refresh_live_views()
+        except Exception as exc:
+            QMessageBox.critical(self, "Mount Error", str(exc))
+
+    def _open_explorer(self) -> None:
+        drive = self.controller.settings.drive_letter.rstrip("\\") + "\\"
+        if os.path.exists(drive):
+            subprocess.Popen(["explorer.exe", drive])
+        else:
+            QMessageBox.information(self, "Drive Not Mounted", f"{drive} is not currently mounted.")
+
+    def _sync_now(self) -> None:
+        if self.controller.sync_engine:
+            self.controller.sync_engine.trigger_now()
+
+    def _save_telegram_settings(self) -> None:
+        secrets = self.controller.load_secrets()
+        secrets["bot_token"] = self.tg_token_edit.text().strip()
+        secrets["api_id"] = int(self.tg_api_id_edit.text().strip() or 0)
+        secrets["api_hash"] = self.tg_api_hash_edit.text().strip()
+        self.controller.save_secrets(secrets)
+
+        self.controller.settings.telegram_channel_id = self.tg_channel_edit.text().strip()
+        self.controller.settings.local_bot_api_exe = self.tg_exe_edit.text().strip()
+        self.controller.config.save_settings(self.controller.settings)
+        QMessageBox.information(self, "Saved", "Credentials encrypted with Windows DPAPI and saved.")
+
+    def _test_telegram_connection(self) -> None:
+        token = self.tg_token_edit.text().strip()
+        channel = self.tg_channel_edit.text().strip()
+        if not token or not channel:
+            QMessageBox.warning(self, "Missing Fields", "Enter Bot Token and Private Channel ID.")
+            return
+        url = f"http://{self.controller.settings.local_bot_api_host}:{self.controller.settings.local_bot_api_port}"
+        try:
+            client = TelegramLocalClient(bot_token=token, base_url=url)
+            res = client.test_connection(channel)
+            QMessageBox.information(
+                self,
+                "Connection Successful",
+                f"Connected as @{res['bot'].get('username')} to channel '{res['chat'].get('title')}'.",
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Connection Failed", str(exc))
+
+    def _save_sync_settings(self) -> None:
+        self.controller.settings.cloud_api_url = self.cloud_url_edit.text().strip()
+        self.controller.settings.sync_interval_seconds = self.sync_interval_spin.value()
+        self.controller.config.save_settings(self.controller.settings)
+        QMessageBox.information(self, "Saved", "Sync settings saved.")
+
+    def _cloud_auth(self, *, register: bool) -> None:
+        from windows_client.metadata.client import CloudMetadataClient
+        from windows_client.metadata.sync_engine import SyncEngine
+
+        url = self.cloud_url_edit.text().strip()
+        email = self.sync_email_edit.text().strip()
+        password = self.sync_password_edit.text()
+        device_name = self.sync_device_edit.text().strip() or socket.gethostname()
+        if not url or not email or not password:
+            QMessageBox.warning(self, "Missing Fields", "Enter Worker URL, Email, and Password.")
+            return
+        try:
+            client = CloudMetadataClient(base_url=url)
+            if register:
+                res = client.register(
+                    email=email,
+                    password=password,
+                    device_name=device_name,
+                    telegram_channel_id=self.controller.settings.telegram_channel_id or None,
+                )
+            else:
+                res = client.login(email=email, password=password, device_name=device_name)
+
+            secrets = self.controller.load_secrets()
+            secrets["device_token"] = res["device_token"]
+            self.controller.save_secrets(secrets)
+
+            self.controller.settings.cloud_api_url = url
+            if res.get("telegram_channel_id") and not self.controller.settings.telegram_channel_id:
+                self.controller.settings.telegram_channel_id = str(res["telegram_channel_id"])
+            self.controller.config.save_settings(self.controller.settings)
+            self.controller.db.update_sync_state(
+                workspace_id=res["workspace_id"],
+                device_id=res["device_id"],
+            )
+
+            self.controller.cloud_client = CloudMetadataClient(
+                base_url=url, device_token=res["device_token"]
+            )
+            self.controller.cloud_connected = True
+            if self.controller.upload_engine:
+                self.controller.upload_engine.metadata_commit_fn = self.controller.cloud_client.create_file
+            if self.controller.sync_engine:
+                self.controller.sync_engine.stop()
+            self.controller.sync_engine = SyncEngine(
+                db=self.controller.db,
+                cloud_client=self.controller.cloud_client,
+                base_interval_seconds=float(self.controller.settings.sync_interval_seconds),
+            )
+            self.controller.sync_engine.start()
+            self.refresh_live_views()
+            QMessageBox.information(
+                self,
+                "Connected",
+                f"Device '{device_name}' connected to Cloudflare workspace.",
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Authentication Failed", str(exc))
+
+    def _save_cache_limit(self) -> None:
+        self.controller.settings.max_cache_bytes = self.cache_limit_gb.value() * (1024**3)
+        self.controller.config.save_settings(self.controller.settings)
+        if self.controller.cache_manager:
+            self.controller.cache_manager.max_cache_bytes = self.controller.settings.max_cache_bytes
+            self.controller.cache_manager.evict_if_needed()
+        QMessageBox.information(self, "Saved", "Cache limit updated.")
+
+    def _clear_cache(self) -> None:
+        if self.controller.cache_manager:
+            removed = self.controller.cache_manager.clear_cache()
+            QMessageBox.information(self, "Cache Cleared", f"Removed {removed} cached file(s).")
+            self.refresh_live_views()
+
+    def _save_general_settings(self) -> None:
+        self.controller.settings.drive_letter = self.drive_letter_edit.text().strip() or "T:"
+        self.controller.settings.auto_start = self.autostart_chk.isChecked()
+        self.controller.settings.theme = self.theme_combo.currentText()
+        self.controller.config.save_settings(self.controller.settings)
+        if self.controller.settings.auto_start:
+            enable_autostart()
+        else:
+            disable_autostart()
+        self._apply_theme(self.controller.settings.theme)
+        QMessageBox.information(self, "Saved", "Settings saved.")
+
+    def _refresh_logs(self) -> None:
+        if self.log_file.is_file():
+            text = self.log_file.read_text(encoding="utf-8", errors="replace")
+            self.logs_view.setPlainText(text[-25000:])
+        else:
+            self.logs_view.setPlainText("No log file created yet.")

@@ -1,0 +1,182 @@
+"""On-demand download and LRU cache manager for Telegram Drive."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import shutil
+import threading
+from pathlib import Path
+from typing import Any, Callable
+
+from windows_client.database.local_db import LocalDatabase
+from windows_client.telegram.client import TelegramLocalClient
+
+logger = logging.getLogger(__name__)
+
+CHUNK_SIZE = 4 * 1024 * 1024  # 4 MB streaming chunks
+
+
+class CacheManager:
+    """Manages on-demand file downloads, chunked disk I/O, and LRU cache eviction."""
+
+    def __init__(
+        self,
+        *,
+        cache_dir: Path,
+        db: LocalDatabase,
+        telegram_client: TelegramLocalClient,
+        max_cache_bytes: int = 10 * 1024 * 1024 * 1024,
+    ) -> None:
+        self.cache_dir = cache_dir
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.db = db
+        self.telegram_client = telegram_client
+        self.max_cache_bytes = max_cache_bytes
+        self._file_locks: dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
+        self._pinned_files: set[str] = set()
+
+    def _get_file_lock(self, file_id: str) -> threading.Lock:
+        with self._locks_guard:
+            if file_id not in self._file_locks:
+                self._file_locks[file_id] = threading.Lock()
+            return self._file_locks[file_id]
+
+    def pin(self, file_id: str) -> None:
+        with self._locks_guard:
+            self._pinned_files.add(file_id)
+
+    def unpin(self, file_id: str) -> None:
+        with self._locks_guard:
+            self._pinned_files.discard(file_id)
+
+    def cache_path_for(self, file_id: str) -> Path:
+        return self.cache_dir / f"{file_id}.bin"
+
+    def is_cached(self, file_id: str, version: int) -> bool:
+        entry = self.db.get_cache_entry(file_id)
+        if not entry or not entry["is_complete"] or entry["version"] != version:
+            return False
+        return Path(entry["local_path"]).is_file()
+
+    def ensure_cached(
+        self,
+        file_rec: dict[str, Any],
+        *,
+        progress_callback: Callable[[int, int], None] | None = None,
+    ) -> Path:
+        """Download file on demand from Local Bot API Server if not already cached."""
+        file_id = file_rec["id"]
+        version = int(file_rec.get("version", 1))
+        lock = self._get_file_lock(file_id)
+
+        with lock:
+            if self.is_cached(file_id, version):
+                self.db.touch_cache_entry(file_id)
+                return self.cache_path_for(file_id)
+
+            logger.info("On-demand download starting for file %s (%s)", file_id, file_rec["name"])
+            tg_info = self.telegram_client.get_file(file_rec["telegram_file_id"])
+            src_path = tg_info.local_file_path
+            if not src_path.is_file():
+                raise FileNotFoundError(
+                    f"Local Bot API Server returned missing file_path: {src_path}"
+                )
+
+            dest_path = self.cache_path_for(file_id)
+            part_path = dest_path.with_suffix(".bin.part")
+            expected_sha = file_rec.get("sha256", "")
+            total_size = src_path.stat().st_size
+
+            hasher = hashlib.sha256()
+            copied = 0
+            try:
+                with src_path.open("rb") as src, part_path.open("wb") as dst:
+                    while True:
+                        chunk = src.read(CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        dst.write(chunk)
+                        hasher.update(chunk)
+                        copied += len(chunk)
+                        if progress_callback:
+                            progress_callback(copied, total_size)
+
+                actual_sha = hasher.hexdigest()
+                if expected_sha and actual_sha != expected_sha:
+                    raise ValueError(
+                        f"SHA-256 mismatch for {file_rec['name']}: expected {expected_sha}, got {actual_sha}"
+                    )
+
+                part_path.replace(dest_path)
+            except Exception:
+                if part_path.exists():
+                    part_path.unlink(missing_ok=True)
+                raise
+
+            self.db.upsert_cache_entry(
+                file_id=file_id,
+                local_path=str(dest_path),
+                size_bytes=copied,
+                sha256=actual_sha,
+                version=version,
+                is_complete=True,
+            )
+            self.evict_if_needed(exclude_file_id=file_id)
+            return dest_path
+
+    def read_range(self, file_rec: dict[str, Any], offset: int, length: int) -> bytes:
+        """Read a byte range from the cached file using seekable file I/O."""
+        if offset < 0 or length < 0:
+            raise ValueError("offset and length must be non-negative")
+        if length == 0:
+            return b""
+        cached_path = self.ensure_cached(file_rec)
+        with cached_path.open("rb") as fh:
+            fh.seek(offset)
+            data = fh.read(length)
+        self.db.touch_cache_entry(file_rec["id"])
+        return data
+
+    def evict_if_needed(self, *, exclude_file_id: str | None = None) -> int:
+        """Evict least-recently-used cache entries until total size <= max_cache_bytes."""
+        total = self.db.get_total_cache_bytes()
+        if total <= self.max_cache_bytes:
+            return 0
+
+        evicted_count = 0
+        for entry in self.db.list_cache_lru():
+            if total <= self.max_cache_bytes:
+                break
+            fid = entry["file_id"]
+            if fid == exclude_file_id:
+                continue
+            with self._locks_guard:
+                if fid in self._pinned_files:
+                    continue
+            path = Path(entry["local_path"])
+            if path.exists():
+                path.unlink(missing_ok=True)
+            self.db.delete_cache_entry(fid)
+            total -= int(entry["size_bytes"])
+            evicted_count += 1
+        return evicted_count
+
+    def clear_cache(self) -> int:
+        """Remove all unpinned cached files."""
+        removed = 0
+        for entry in self.db.list_cache_lru():
+            fid = entry["file_id"]
+            with self._locks_guard:
+                if fid in self._pinned_files:
+                    continue
+            path = Path(entry["local_path"])
+            if path.exists():
+                path.unlink(missing_ok=True)
+            self.db.delete_cache_entry(fid)
+            removed += 1
+        return removed
+
+    def cache_usage_bytes(self) -> int:
+        return self.db.get_total_cache_bytes()
