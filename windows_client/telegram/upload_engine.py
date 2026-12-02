@@ -55,6 +55,7 @@ class UploadTask:
 
 
 MetadataCommitFn = Callable[[dict[str, Any]], dict[str, Any]]
+UploadProgressFn = Callable[[str, str, int, int, str], None]
 
 
 class UploadEngine:
@@ -66,11 +67,13 @@ class UploadEngine:
         db: LocalDatabase,
         telegram_client: TelegramLocalClient,
         metadata_commit_fn: MetadataCommitFn | None = None,
+        on_progress: UploadProgressFn | None = None,
         max_retries: int = 3,
     ) -> None:
         self.db = db
         self.telegram_client = telegram_client
         self.metadata_commit_fn = metadata_commit_fn
+        self.on_progress = on_progress
         self.max_retries = max_retries
         self._queue: queue.Queue[UploadTask | None] = queue.Queue()
         self._cancelled: set[str] = set()
@@ -174,11 +177,26 @@ class UploadEngine:
             )
         else:
             self.db.mark_operation_status(task.operation_id, "uploading")
-            tg_result = self.telegram_client.send_document(
-                chat_id=task.channel_id,
-                file_path=task.temp_file_path,
-                caption=task.file_name,
-            )
+            if self.on_progress:
+                self.on_progress(task.operation_id, task.file_name, 0, size_bytes, "uploading")
+
+            def _cb(sent: int, total: int) -> None:
+                if self.on_progress:
+                    self.on_progress(task.operation_id, task.file_name, sent, total or size_bytes, "uploading")
+
+            try:
+                tg_result = self.telegram_client.send_document(
+                    chat_id=task.channel_id,
+                    file_path=task.temp_file_path,
+                    caption=task.file_name,
+                    progress_callback=_cb,
+                )
+            except TypeError:
+                tg_result = self.telegram_client.send_document(
+                    chat_id=task.channel_id,
+                    file_path=task.temp_file_path,
+                    caption=task.file_name,
+                )
 
         # Persist Telegram reference BEFORE committing metadata so crash recovery
         # never uploads a duplicate copy if metadata commit fails.
@@ -210,6 +228,8 @@ class UploadEngine:
         }
 
         if self.metadata_commit_fn is not None:
+            if self.on_progress:
+                self.on_progress(task.operation_id, task.file_name, size_bytes, size_bytes, "committing")
             committed = self.metadata_commit_fn(file_record)
             if isinstance(committed, dict) and "file" in committed:
                 file_record = committed["file"]
@@ -218,6 +238,8 @@ class UploadEngine:
 
         self.db.upsert_file(file_record)
         self.db.mark_operation_status(task.operation_id, "completed")
+        if self.on_progress:
+            self.on_progress(task.operation_id, task.file_name, size_bytes, size_bytes, "completed")
         task.temp_file_path.unlink(missing_ok=True)
         return file_record
 
@@ -288,6 +310,8 @@ class UploadEngine:
                 self.process_task(task)
             except Exception as exc:
                 logger.exception("Upload failed for operation %s", task.operation_id)
+                if self.on_progress:
+                    self.on_progress(task.operation_id, task.file_name, 0, 0, "failed")
                 self.db.mark_operation_status(
                     task.operation_id,
                     "failed",

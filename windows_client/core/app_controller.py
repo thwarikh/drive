@@ -50,6 +50,7 @@ class AppController:
         self.is_mounted = False
         self.telegram_connected = False
         self.cloud_connected = False
+        self.on_upload_progress = None
 
     def load_secrets(self) -> dict[str, Any]:
         secrets = self.cred_store.load()
@@ -166,12 +167,14 @@ class AppController:
                     db=self.db,
                     telegram_client=self.tg_client,
                     metadata_commit_fn=commit_fn,
+                    on_progress=self.on_upload_progress,
                 )
                 self.upload_engine.recover_pending_uploads()
                 self.upload_engine.start()
             else:
                 self.upload_engine.telegram_client = self.tg_client
                 self.upload_engine.metadata_commit_fn = commit_fn
+                self.upload_engine.on_progress = self.on_upload_progress
 
         if self._ops:
             self._ops.channel_id = self.settings.telegram_channel_id

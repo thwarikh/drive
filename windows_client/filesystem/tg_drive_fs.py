@@ -388,6 +388,13 @@ class TelegramDriveOperations(BaseFileSystemOperations):
             file_context.staging_fh.seek(offset)
             return file_context.staging_fh.read(length)
 
+        if file_context.record and str(file_context.record.get("telegram_file_id", "")).startswith("pending:"):
+            pending_tmp = self.temp_dir / f"{file_context.entity_id}.upload.tmp"
+            if pending_tmp.is_file():
+                with pending_tmp.open("rb") as fh:
+                    fh.seek(offset)
+                    return fh.read(length)
+
         if not self.cache_manager or not file_context.record:
             raise NTStatusAccessDenied()
 
@@ -535,6 +542,25 @@ class TelegramDriveOperations(BaseFileSystemOperations):
             and self.upload_engine
             and file_context.record
         ):
+            now = int(time.time())
+            self.db.upsert_file(
+                {
+                    "id": file_context.entity_id,
+                    "folder_id": file_context.record.get("folder_id"),
+                    "name": file_context.record["name"],
+                    "size_bytes": file_context.file_size,
+                    "sha256": "",
+                    "mime_type": "application/octet-stream",
+                    "telegram_channel_id": self.channel_id or "",
+                    "telegram_message_id": 0,
+                    "telegram_file_id": f"pending:{file_context.entity_id}",
+                    "telegram_file_unique_id": f"pending:{file_context.entity_id}",
+                    "version": 1,
+                    "is_deleted": 0,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            )
             self.upload_engine.enqueue_file(
                 folder_id=file_context.record.get("folder_id"),
                 file_name=file_context.record["name"],

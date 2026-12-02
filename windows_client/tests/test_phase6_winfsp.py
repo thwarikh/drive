@@ -79,7 +79,7 @@ def test_live_t_drive_mount_and_operations(tmp_path: Path) -> None:
         while time.time() < deadline:
             if "hello.txt" in os.listdir("T:\\Projects\\Sub"):
                 sub_files = db.list_directory(db.list_directory(db.list_directory(None)[0][0]["id"])[0][0]["id"])[1]
-                if sub_files and sub_files[0].get("telegram_file_id"):
+                if sub_files and sub_files[0].get("telegram_file_id") and not str(sub_files[0]["telegram_file_id"]).startswith("pending:"):
                     break
             time.sleep(0.1)
 

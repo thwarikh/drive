@@ -47,6 +47,7 @@ from windows_client.core.autostart import (
     is_autostart_enabled,
 )
 from windows_client.gui.theme import DARK_QSS, LIGHT_QSS, detect_system_dark_mode
+from windows_client.gui.upload_progress_dialog import UploadProgressDialog
 from windows_client.telegram.client import TelegramLocalClient
 from windows_client.telegram.mtproto_client import TelegramMtprotoClient
 
@@ -152,6 +153,15 @@ class MainWindow(QMainWindow):
         self.sidebar.setCurrentRow(0)
 
         self._setup_tray()
+        self.upload_dialog = UploadProgressDialog(
+            self,
+            on_cancel=lambda op_id: self.controller.upload_engine.cancel(op_id)
+            if self.controller.upload_engine
+            else None,
+        )
+        self.controller.on_upload_progress = self.upload_dialog.notify_progress
+        if self.controller.upload_engine:
+            self.controller.upload_engine.on_progress = self.upload_dialog.notify_progress
 
         self._refresh_timer = QTimer(self)
         self._refresh_timer.timeout.connect(self.refresh_live_views)
