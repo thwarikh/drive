@@ -289,6 +289,21 @@ export async function createFile(req: Request, env: Env, ctx: AuthContext): Prom
     throw new HttpError(400, "VALIDATION_ERROR", "telegram_message_id must be a positive integer.");
   }
 
+  const dup = folderId
+    ? await env.DB.prepare(
+        `SELECT id FROM files WHERE workspace_id = ? AND folder_id = ? AND LOWER(name) = LOWER(?) AND is_deleted = 0`
+      )
+        .bind(ctx.workspaceId, folderId, name)
+        .first()
+    : await env.DB.prepare(
+        `SELECT id FROM files WHERE workspace_id = ? AND folder_id IS NULL AND LOWER(name) = LOWER(?) AND is_deleted = 0`
+      )
+        .bind(ctx.workspaceId, name)
+        .first();
+  if (dup) {
+    throw new HttpError(409, "CONFLICT", "A file with this name already exists in this folder.");
+  }
+
   const now = nowUnix();
   await env.DB.batch([
     env.DB.prepare(

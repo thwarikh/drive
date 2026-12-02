@@ -210,7 +210,11 @@ class UploadEngine:
         }
 
         if self.metadata_commit_fn is not None:
-            file_record = self.metadata_commit_fn(file_record)
+            committed = self.metadata_commit_fn(file_record)
+            if isinstance(committed, dict) and "file" in committed:
+                file_record = committed["file"]
+            elif isinstance(committed, dict):
+                file_record = committed
 
         self.db.upsert_file(file_record)
         self.db.mark_operation_status(task.operation_id, "completed")
@@ -247,7 +251,11 @@ class UploadEngine:
                     "operation_id": op["operation_id"],
                 }
                 if self.metadata_commit_fn is not None:
-                    file_record = self.metadata_commit_fn(file_record)
+                    committed = self.metadata_commit_fn(file_record)
+                    if isinstance(committed, dict) and "file" in committed:
+                        file_record = committed["file"]
+                    elif isinstance(committed, dict):
+                        file_record = committed
                 self.db.upsert_file(file_record)
                 self.db.mark_operation_status(op["operation_id"], "completed")
                 if temp_path and temp_path.is_file():
