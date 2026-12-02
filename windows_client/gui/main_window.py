@@ -716,10 +716,7 @@ class MainWindow(QMainWindow):
                 api_id=secrets["api_id"],
                 api_hash=secrets["api_hash"],
             )
-            if self.controller.cache_manager:
-                self.controller.cache_manager.telegram_client = self.controller.tg_client
-            if self.controller.upload_engine:
-                self.controller.upload_engine.telegram_client = self.controller.tg_client
+        self.controller.reconfigure_engines()
 
         QMessageBox.information(self, "Saved", "Credentials encrypted with Windows DPAPI and saved.")
 
@@ -804,8 +801,7 @@ class MainWindow(QMainWindow):
                 base_url=url, device_token=res["device_token"]
             )
             self.controller.cloud_connected = True
-            if self.controller.upload_engine:
-                self.controller.upload_engine.metadata_commit_fn = self.controller.cloud_client.create_file
+            self.controller.reconfigure_engines()
             if self.controller.sync_engine:
                 self.controller.sync_engine.stop()
             self.controller.sync_engine = SyncEngine(

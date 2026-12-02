@@ -45,6 +45,7 @@ class AppController:
         self.sync_engine: SyncEngine | None = None
 
         self._fs = None
+        self._ops: TelegramDriveOperations | None = None
         self._fs_thread: threading.Thread | None = None
         self.is_mounted = False
         self.telegram_connected = False
@@ -123,21 +124,7 @@ class AppController:
             self.cloud_connected = True
 
         # 3. Cache & Upload engines
-        if self.tg_client:
-            self.cache_manager = CacheManager(
-                cache_dir=self.config.cache_dir,
-                db=self.db,
-                telegram_client=self.tg_client,
-                max_cache_bytes=self.settings.max_cache_bytes,
-            )
-            commit_fn = self.cloud_client.create_file if self.cloud_client else None
-            self.upload_engine = UploadEngine(
-                db=self.db,
-                telegram_client=self.tg_client,
-                metadata_commit_fn=commit_fn,
-            )
-            self.upload_engine.recover_pending_uploads()
-            self.upload_engine.start()
+        self.reconfigure_engines()
 
         # 4. Sync Engine
         if self.cloud_client:
@@ -148,10 +135,54 @@ class AppController:
             )
             self.sync_engine.start()
 
+    def reconfigure_engines(self) -> None:
+        """Initialize or update CacheManager, UploadEngine, and mounted WinFsp operations."""
+        secrets = self.load_secrets()
+        bot_token = str(secrets.get("bot_token", ""))
+        api_id = int(secrets.get("api_id", 0) or 0)
+        api_hash = str(secrets.get("api_hash", ""))
+
+        if not self.tg_client and bot_token and api_id and api_hash:
+            self.tg_client = TelegramMtprotoClient(
+                bot_token=bot_token,
+                api_id=api_id,
+                api_hash=api_hash,
+            )
+
+        if self.tg_client:
+            if not self.cache_manager:
+                self.cache_manager = CacheManager(
+                    cache_dir=self.config.cache_dir,
+                    db=self.db,
+                    telegram_client=self.tg_client,
+                    max_cache_bytes=self.settings.max_cache_bytes,
+                )
+            else:
+                self.cache_manager.telegram_client = self.tg_client
+
+            commit_fn = self.cloud_client.create_file if self.cloud_client else None
+            if not self.upload_engine:
+                self.upload_engine = UploadEngine(
+                    db=self.db,
+                    telegram_client=self.tg_client,
+                    metadata_commit_fn=commit_fn,
+                )
+                self.upload_engine.recover_pending_uploads()
+                self.upload_engine.start()
+            else:
+                self.upload_engine.telegram_client = self.tg_client
+                self.upload_engine.metadata_commit_fn = commit_fn
+
+        if self._ops:
+            self._ops.channel_id = self.settings.telegram_channel_id
+            self._ops.cache_manager = self.cache_manager
+            self._ops.upload_engine = self.upload_engine
+            self._ops.cloud_client = self.cloud_client
+
     def mount(self) -> None:
         if self.is_mounted:
             return
-        ops = TelegramDriveOperations(
+        self._ops = TelegramDriveOperations(
             db=self.db,
             temp_dir=self.config.temp_dir,
             channel_id=self.settings.telegram_channel_id,
@@ -160,7 +191,7 @@ class AppController:
             cloud_client=self.cloud_client,
             volume_label=self.settings.volume_label,
         )
-        self._fs = mount_drive(self.settings.drive_letter, ops, debug=False)
+        self._fs = mount_drive(self.settings.drive_letter, self._ops, debug=False)
         self._fs_thread = threading.Thread(target=self._fs.start, daemon=True)
         self._fs_thread.start()
         self.is_mounted = True
