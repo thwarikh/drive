@@ -129,6 +129,7 @@ class TelegramMtprotoClient:
                 str(abs_path),
                 caption=caption[:1024] if caption else None,
                 force_document=True,
+                part_size_kb=512,
                 progress_callback=progress_callback,
             )
             doc_id = str(msg.document.id) if getattr(msg, "document", None) else str(msg.id)
@@ -160,14 +161,15 @@ class TelegramMtprotoClient:
                 raise TelegramApiError(
                     f"Message {message_id} in channel {channel_id} has no downloadable media."
                 )
-            out = await client.download_media(
-                msg,
-                file=str(dest_path),
-                progress_callback=progress_callback,
-            )
-            if not out:
-                raise TelegramApiError(f"Failed to download message {message_id}")
-            return Path(out)
+            total_size = getattr(getattr(msg, "document", None), "size", 0) or 0
+            downloaded = 0
+            with dest_path.open("wb") as fh:
+                async for chunk in client.iter_download(msg.media, request_size=512 * 1024):
+                    fh.write(chunk)
+                    downloaded += len(chunk)
+                    if progress_callback:
+                        progress_callback(downloaded, total_size or downloaded)
+            return dest_path
 
         return self._run(_op())
 

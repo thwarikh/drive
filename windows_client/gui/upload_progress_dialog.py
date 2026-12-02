@@ -57,6 +57,10 @@ class UploadProgressDialog(QDialog):
         self.bar.setRange(0, 100)
         self.bar.setValue(0)
         self.bar.setTextVisible(True)
+        self.bar.setStyleSheet(
+            "QProgressBar { border: 1px solid #3c4149; border-radius: 4px; text-align: center; height: 18px; }"
+            "QProgressBar::chunk { background-color: #16a34a; border-radius: 3px; }"
+        )
         layout.addWidget(self.bar)
 
         bottom = QHBoxLayout()

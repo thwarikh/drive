@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote
 
 import httpx
@@ -103,6 +103,7 @@ class TelegramLocalClient:
         chat_id: str,
         file_path: Path,
         caption: str | None = None,
+        progress_callback: Callable[[int, int], None] | None = None,
     ) -> TelegramUploadResult:
         """Upload a local file up to 2,000 MB via Local Bot API Server file:// URI."""
         abs_path = file_path.resolve()
@@ -132,6 +133,8 @@ class TelegramLocalClient:
             payload["caption"] = caption[:1024]
 
         result = self._call("sendDocument", json_body=payload, timeout=self._timeout)
+        if progress_callback:
+            progress_callback(size_bytes, size_bytes)
         doc = result.get("document") or result.get("video") or result.get("audio")
         if not doc:
             raise TelegramApiError("sendDocument response did not contain document metadata")
