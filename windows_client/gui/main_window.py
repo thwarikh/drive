@@ -48,6 +48,7 @@ from windows_client.core.autostart import (
 )
 from windows_client.gui.theme import DARK_QSS, LIGHT_QSS, detect_system_dark_mode
 from windows_client.telegram.client import TelegramLocalClient
+from windows_client.telegram.mtproto_client import TelegramMtprotoClient
 
 
 def _resolve_asset(filename: str) -> Path | None:
@@ -706,24 +707,55 @@ class MainWindow(QMainWindow):
         self.controller.settings.telegram_channel_id = self.tg_channel_edit.text().strip()
         self.controller.settings.local_bot_api_exe = self.tg_exe_edit.text().strip()
         self.controller.config.save_settings(self.controller.settings)
+
+        if secrets["bot_token"] and secrets["api_id"] and secrets["api_hash"] and not self.controller.settings.local_bot_api_exe:
+            if isinstance(self.controller.tg_client, TelegramMtprotoClient):
+                self.controller.tg_client.close()
+            self.controller.tg_client = TelegramMtprotoClient(
+                bot_token=secrets["bot_token"],
+                api_id=secrets["api_id"],
+                api_hash=secrets["api_hash"],
+            )
+            if self.controller.cache_manager:
+                self.controller.cache_manager.telegram_client = self.controller.tg_client
+            if self.controller.upload_engine:
+                self.controller.upload_engine.telegram_client = self.controller.tg_client
+
         QMessageBox.information(self, "Saved", "Credentials encrypted with Windows DPAPI and saved.")
 
     def _test_telegram_connection(self) -> None:
         token = self.tg_token_edit.text().strip()
+        api_id = int(self.tg_api_id_edit.text().strip() or 0)
+        api_hash = self.tg_api_hash_edit.text().strip()
         channel = self.tg_channel_edit.text().strip()
+        exe_path = self.tg_exe_edit.text().strip()
         if not token or not channel:
             QMessageBox.warning(self, "Missing Fields", "Enter Bot Token and Private Channel ID.")
             return
-        url = f"http://{self.controller.settings.local_bot_api_host}:{self.controller.settings.local_bot_api_port}"
         try:
-            client = TelegramLocalClient(bot_token=token, base_url=url)
-            res = client.test_connection(channel)
+            if exe_path:
+                url = f"http://{self.controller.settings.local_bot_api_host}:{self.controller.settings.local_bot_api_port}"
+                client = TelegramLocalClient(bot_token=token, base_url=url)
+                res = client.test_connection(channel)
+            else:
+                if not api_id or not api_hash:
+                    QMessageBox.warning(self, "Missing Fields", "Enter API ID and API Hash from my.telegram.org.")
+                    return
+                mt_client = TelegramMtprotoClient(bot_token=token, api_id=api_id, api_hash=api_hash)
+                try:
+                    res = mt_client.test_connection(channel)
+                finally:
+                    mt_client.close()
+            self.controller.telegram_connected = True
+            self.refresh_live_views()
             QMessageBox.information(
                 self,
                 "Connection Successful",
                 f"Connected as @{res['bot'].get('username')} to channel '{res['chat'].get('title')}'.",
             )
         except Exception as exc:
+            self.controller.telegram_connected = False
+            self.refresh_live_views()
             QMessageBox.critical(self, "Connection Failed", str(exc))
 
     def _save_sync_settings(self) -> None:

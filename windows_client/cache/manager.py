@@ -77,31 +77,52 @@ class CacheManager:
                 return self.cache_path_for(file_id)
 
             logger.info("On-demand download starting for file %s (%s)", file_id, file_rec["name"])
-            tg_info = self.telegram_client.get_file(file_rec["telegram_file_id"])
-            src_path = tg_info.local_file_path
-            if not src_path.is_file():
-                raise FileNotFoundError(
-                    f"Local Bot API Server returned missing file_path: {src_path}"
-                )
-
             dest_path = self.cache_path_for(file_id)
             part_path = dest_path.with_suffix(".bin.part")
             expected_sha = file_rec.get("sha256", "")
-            total_size = src_path.stat().st_size
 
-            hasher = hashlib.sha256()
-            copied = 0
             try:
-                with src_path.open("rb") as src, part_path.open("wb") as dst:
-                    while True:
-                        chunk = src.read(CHUNK_SIZE)
-                        if not chunk:
-                            break
-                        dst.write(chunk)
-                        hasher.update(chunk)
-                        copied += len(chunk)
-                        if progress_callback:
-                            progress_callback(copied, total_size)
+                if (
+                    not hasattr(self.telegram_client, "get_file")
+                    and hasattr(self.telegram_client, "download_to_path")
+                    and file_rec.get("telegram_channel_id")
+                    and file_rec.get("telegram_message_id")
+                ):
+                    self.telegram_client.download_to_path(
+                        channel_id=str(file_rec["telegram_channel_id"]),
+                        message_id=int(file_rec["telegram_message_id"]),
+                        dest_path=part_path,
+                        progress_callback=progress_callback,
+                    )
+                    hasher = hashlib.sha256()
+                    copied = 0
+                    with part_path.open("rb") as fh:
+                        while True:
+                            chunk = fh.read(CHUNK_SIZE)
+                            if not chunk:
+                                break
+                            hasher.update(chunk)
+                            copied += len(chunk)
+                else:
+                    tg_info = self.telegram_client.get_file(file_rec["telegram_file_id"])
+                    src_path = tg_info.local_file_path
+                    if not src_path.is_file():
+                        raise FileNotFoundError(
+                            f"Local Bot API Server returned missing file_path: {src_path}"
+                        )
+                    total_size = src_path.stat().st_size
+                    hasher = hashlib.sha256()
+                    copied = 0
+                    with src_path.open("rb") as src, part_path.open("wb") as dst:
+                        while True:
+                            chunk = src.read(CHUNK_SIZE)
+                            if not chunk:
+                                break
+                            dst.write(chunk)
+                            hasher.update(chunk)
+                            copied += len(chunk)
+                            if progress_callback:
+                                progress_callback(copied, total_size)
 
                 actual_sha = hasher.hexdigest()
                 if expected_sha and actual_sha != expected_sha:

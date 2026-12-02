@@ -14,6 +14,7 @@ echo [2/4] Building TelegramDrive.exe with PyInstaller...
     --hidden-import=_cffi_backend ^
     --collect-all=winfspy ^
     --collect-all=cffi ^
+    --collect-all=telethon ^
     --add-data "windows_client;windows_client" ^
     windows_client\run.py
 if errorlevel 1 exit /b 1

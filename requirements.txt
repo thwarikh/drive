@@ -1,6 +1,7 @@
 PySide6>=6.7.0
 winfspy==0.8.4
 httpx>=0.27.0
+telethon>=1.36.0
 pydantic>=2.7.0
 cryptography>=42.0.0
 pytest>=8.0.0

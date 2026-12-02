@@ -32,8 +32,7 @@ Name: "full"; Description: "Full Offline Installation (Recommended)"
 Name: "custom"; Description: "Custom Installation"; Flags: iscustom
 
 [Components]
-Name: "core"; Description: "Telegram Drive Desktop Application"; Types: full custom; Flags: fixed
-Name: "botapi"; Description: "Telegram Local Bot API Server (2,000 MB Support)"; Types: full custom; Flags: fixed
+Name: "core"; Description: "Telegram Drive Desktop Application (with Built-in MTProto 2,000 MB Engine)"; Types: full custom; Flags: fixed
 Name: "winfsp"; Description: "WinFsp Virtual Filesystem Driver"; Types: full custom
 
 [Tasks]

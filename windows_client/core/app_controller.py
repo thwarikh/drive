@@ -19,6 +19,7 @@ from windows_client.telegram.local_bot_api import (
     LocalBotApiProcess,
     resolve_bot_api_executable,
 )
+from windows_client.telegram.mtproto_client import TelegramMtprotoClient
 from windows_client.telegram.upload_engine import UploadEngine
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ class AppController:
         logging.getLogger().addFilter(self.redactor)
 
         self.bot_api_proc: LocalBotApiProcess | None = None
-        self.tg_client: TelegramLocalClient | None = None
+        self.tg_client: TelegramLocalClient | TelegramMtprotoClient | None = None
         self.cloud_client: CloudMetadataClient | None = None
         self.cache_manager: CacheManager | None = None
         self.upload_engine: UploadEngine | None = None
@@ -74,7 +75,8 @@ class AppController:
         api_hash = str(secrets.get("api_hash", ""))
         device_token = str(secrets.get("device_token", ""))
 
-        # 1. Start Local Bot API Server if binary + credentials are available
+        # 1. Connect to Telegram: use Local Bot API Server if binary exists,
+        # otherwise use built-in Telethon MTProto Bot engine (2,000 MB native).
         exe = resolve_bot_api_executable(self.settings.local_bot_api_exe)
         if exe and api_id and api_hash:
             self.bot_api_proc = LocalBotApiProcess(
@@ -91,9 +93,17 @@ class AppController:
             except Exception as exc:
                 logger.error("Failed to start Local Bot API Server: %s", exc)
 
-        base_tg_url = f"http://{self.settings.local_bot_api_host}:{self.settings.local_bot_api_port}"
-        if bot_token:
+        if bot_token and api_id and api_hash and not self.bot_api_proc:
+            self.tg_client = TelegramMtprotoClient(
+                bot_token=bot_token,
+                api_id=api_id,
+                api_hash=api_hash,
+            )
+        elif bot_token:
+            base_tg_url = f"http://{self.settings.local_bot_api_host}:{self.settings.local_bot_api_port}"
             self.tg_client = TelegramLocalClient(bot_token=bot_token, base_url=base_tg_url)
+
+        if self.tg_client:
             try:
                 if self.settings.telegram_channel_id:
                     self.tg_client.test_connection(self.settings.telegram_channel_id)
@@ -174,4 +184,6 @@ class AppController:
             self.upload_engine.stop()
         if self.bot_api_proc:
             self.bot_api_proc.stop()
+        if isinstance(self.tg_client, TelegramMtprotoClient):
+            self.tg_client.close()
         self.db.close()

@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.1.0] - 2026-12-02
+### Added
+- Built-in Telethon MTProto Bot Engine (`windows_client/telegram/mtproto_client.py`) supporting 2,000 MB uploads/downloads and partial range streaming using Bot Token + API ID + API Hash without requiring external `telegram-bot-api.exe`.
+- Updated `CacheManager`, `AppController`, `MainWindow`, PyInstaller spec, and Inno Setup installer (`TelegramDrive_Setup_x64.exe`).
+
 ## [1.0.0] - 2026-12-01
 ### Added
 - PySide6 Windows 11 Desktop GUI with 10 pages and System Tray (`windows_client/gui/main_window.py`, `theme.py`).
