@@ -1,26 +1,43 @@
-"""Built-in Telethon MTProto Bot client for up to 2,000 MB transfers without external binaries."""
+"""Built-in Telethon MTProto Bot client with parallel 6-connection 2,000 MB transfers."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import random
 import threading
 from pathlib import Path
 from typing import Any, Callable, Coroutine, TypeVar
 
 from telethon import TelegramClient
+from telethon.network import MTProtoSender
 from telethon.sessions import MemorySession
+from telethon.tl.alltlobjects import LAYER
+from telethon.tl.functions import InvokeWithLayerRequest
+from telethon.tl.functions.upload import (
+    GetFileRequest,
+    SaveBigFilePartRequest,
+    SaveFilePartRequest,
+)
+from telethon.tl.types import (
+    InputDocumentFileLocation,
+    InputFile,
+    InputFileBig,
+)
 
 from windows_client.telegram.client import (
     MAX_TELEGRAM_FILE_BYTES,
     TelegramApiError,
-    TelegramFileInfo,
     TelegramUploadResult,
 )
 
 logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
+_PART_SIZE = 512 * 1024  # 512 KB (Telegram max chunk size)
+_PARALLEL_WORKERS = 6
+_PARALLEL_THRESHOLD = 1024 * 1024  # 1 MB
 
 
 class TelegramMtprotoClient:
@@ -43,7 +60,6 @@ class TelegramMtprotoClient:
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
         self._client: TelegramClient | None = None
-        self._init_lock = threading.Lock()
 
     def _run_loop(self) -> None:
         asyncio.set_event_loop(self._loop)
@@ -62,6 +78,47 @@ class TelegramMtprotoClient:
         if not await self._client.is_user_authorized():
             await self._client.sign_in(bot_token=self.bot_token)
         return self._client
+
+    async def _open_parallel_senders(
+        self, client: TelegramClient, dc_id: int, count: int
+    ) -> list[MTProtoSender]:
+        """Open `count` parallel MTProtoSender connections to `dc_id`."""
+        senders: list[MTProtoSender] = []
+        home_dc = client.session.dc_id
+        dc = await client._get_dc(dc_id)
+        try:
+            for _ in range(count):
+                if dc_id == home_dc:
+                    sender = MTProtoSender(client.session.auth_key, loggers=client._log)
+                    await sender.connect(
+                        client._connection(
+                            dc.ip_address,
+                            dc.port,
+                            dc.id,
+                            loggers=client._log,
+                            proxy=client._proxy,
+                            local_addr=client._local_addr,
+                        )
+                    )
+                    await sender.send(InvokeWithLayerRequest(LAYER, client._init_request))
+                else:
+                    sender = await client._create_exported_sender(dc_id)
+                senders.append(sender)
+            return senders
+        except Exception:
+            for s in senders:
+                try:
+                    await s.disconnect()
+                except Exception:
+                    pass
+            raise
+
+    async def _close_senders(self, senders: list[MTProtoSender]) -> None:
+        for s in senders:
+            try:
+                await s.disconnect()
+            except Exception:
+                pass
 
     def close(self) -> None:
         if self._client is not None and self._loop.is_running():
@@ -106,6 +163,58 @@ class TelegramMtprotoClient:
 
         return self._run(_op())
 
+    async def _parallel_upload(
+        self,
+        client: TelegramClient,
+        file_path: Path,
+        size_bytes: int,
+        progress_callback: Callable[[int, int], None] | None,
+    ) -> InputFile | InputFileBig:
+        total_parts = math.ceil(size_bytes / _PART_SIZE)
+        is_big = size_bytes > 10 * 1024 * 1024
+        tg_file_id = random.getrandbits(63)
+
+        work_q: asyncio.Queue[int] = asyncio.Queue()
+        for part_idx in range(total_parts):
+            work_q.put_nowait(part_idx)
+
+        senders = await self._open_parallel_senders(
+            client, client.session.dc_id, min(_PARALLEL_WORKERS, total_parts)
+        )
+        uploaded_lock = asyncio.Lock()
+        uploaded_bytes = 0
+
+        async def _worker(sender: MTProtoSender) -> None:
+            nonlocal uploaded_bytes
+            with file_path.open("rb") as fh:
+                while True:
+                    try:
+                        part_idx = work_q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                    fh.seek(part_idx * _PART_SIZE)
+                    chunk = fh.read(_PART_SIZE)
+                    req = (
+                        SaveBigFilePartRequest(tg_file_id, part_idx, total_parts, chunk)
+                        if is_big
+                        else SaveFilePartRequest(tg_file_id, part_idx, chunk)
+                    )
+                    await sender.send(req)
+                    async with uploaded_lock:
+                        uploaded_bytes += len(chunk)
+                        if progress_callback:
+                            progress_callback(uploaded_bytes, size_bytes)
+                    work_q.task_done()
+
+        try:
+            await asyncio.gather(*(_worker(s) for s in senders))
+        finally:
+            await self._close_senders(senders)
+
+        if is_big:
+            return InputFileBig(id=tg_file_id, parts=total_parts, name=file_path.name)
+        return InputFile(id=tg_file_id, parts=total_parts, name=file_path.name, md5_checksum="")
+
     def send_document(
         self,
         *,
@@ -124,14 +233,38 @@ class TelegramMtprotoClient:
         async def _op() -> TelegramUploadResult:
             client = await self._ensure_connected()
             entity = await client.get_entity(self._parse_channel_id(chat_id))
-            msg = await client.send_file(
-                entity,
-                str(abs_path),
-                caption=caption[:1024] if caption else None,
-                force_document=True,
-                part_size_kb=512,
-                progress_callback=progress_callback,
-            )
+
+            if size_bytes >= _PARALLEL_THRESHOLD:
+                try:
+                    input_file = await self._parallel_upload(
+                        client, abs_path, size_bytes, progress_callback
+                    )
+                    msg = await client.send_file(
+                        entity,
+                        input_file,
+                        caption=caption[:1024] if caption else None,
+                        force_document=True,
+                    )
+                except Exception as exc:
+                    logger.warning("Parallel upload fallback to sequential: %s", exc)
+                    msg = await client.send_file(
+                        entity,
+                        str(abs_path),
+                        caption=caption[:1024] if caption else None,
+                        force_document=True,
+                        part_size_kb=512,
+                        progress_callback=progress_callback,
+                    )
+            else:
+                msg = await client.send_file(
+                    entity,
+                    str(abs_path),
+                    caption=caption[:1024] if caption else None,
+                    force_document=True,
+                    part_size_kb=512,
+                    progress_callback=progress_callback,
+                )
+
             doc_id = str(msg.document.id) if getattr(msg, "document", None) else str(msg.id)
             return TelegramUploadResult(
                 channel_id=str(chat_id),
@@ -161,10 +294,69 @@ class TelegramMtprotoClient:
                 raise TelegramApiError(
                     f"Message {message_id} in channel {channel_id} has no downloadable media."
                 )
-            total_size = getattr(getattr(msg, "document", None), "size", 0) or 0
+
+            doc = getattr(msg, "document", None)
+            total_size = getattr(doc, "size", 0) or 0
+
+            if doc and total_size >= _PARALLEL_THRESHOLD:
+                try:
+                    location = InputDocumentFileLocation(
+                        id=doc.id,
+                        access_hash=doc.access_hash,
+                        file_reference=doc.file_reference,
+                        thumb_size="",
+                    )
+                    total_parts = math.ceil(total_size / _PART_SIZE)
+                    work_q: asyncio.Queue[int] = asyncio.Queue()
+                    for idx in range(total_parts):
+                        work_q.put_nowait(idx)
+
+                    # Pre-allocate target file
+                    with dest_path.open("wb") as fh:
+                        fh.truncate(total_size)
+
+                    senders = await self._open_parallel_senders(
+                        client, doc.dc_id, min(_PARALLEL_WORKERS, total_parts)
+                    )
+                    dl_lock = asyncio.Lock()
+                    downloaded = 0
+
+                    async def _dl_worker(sender: MTProtoSender) -> None:
+                        nonlocal downloaded
+                        with dest_path.open("r+b") as fh:
+                            while True:
+                                try:
+                                    idx = work_q.get_nowait()
+                                except asyncio.QueueEmpty:
+                                    break
+                                offset = idx * _PART_SIZE
+                                res = await sender.send(
+                                    GetFileRequest(
+                                        location=location,
+                                        offset=offset,
+                                        limit=_PART_SIZE,
+                                    )
+                                )
+                                chunk = res.bytes
+                                fh.seek(offset)
+                                fh.write(chunk)
+                                async with dl_lock:
+                                    downloaded += len(chunk)
+                                    if progress_callback:
+                                        progress_callback(downloaded, total_size)
+                                work_q.task_done()
+
+                    try:
+                        await asyncio.gather(*(_dl_worker(s) for s in senders))
+                    finally:
+                        await self._close_senders(senders)
+                    return dest_path
+                except Exception as exc:
+                    logger.warning("Parallel download fallback to sequential: %s", exc)
+
             downloaded = 0
             with dest_path.open("wb") as fh:
-                async for chunk in client.iter_download(msg.media, request_size=512 * 1024):
+                async for chunk in client.iter_download(msg.media, request_size=_PART_SIZE):
                     fh.write(chunk)
                     downloaded += len(chunk)
                     if progress_callback:
@@ -190,7 +382,9 @@ class TelegramMtprotoClient:
                 raise TelegramApiError(f"Message {message_id} has no media.")
             chunks: list[bytes] = []
             remaining = length
-            async for chunk in client.iter_download(msg.media, offset=offset, request_size=min(512 * 1024, max(4096, length))):
+            async for chunk in client.iter_download(
+                msg.media, offset=offset, request_size=min(_PART_SIZE, max(4096, length))
+            ):
                 if remaining <= 0:
                     break
                 take = chunk[:remaining]
