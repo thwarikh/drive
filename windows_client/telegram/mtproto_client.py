@@ -72,7 +72,15 @@ class TelegramMtprotoClient:
     async def _ensure_connected(self) -> TelegramClient:
         if self._client is None:
             session = str(self.session_path) if self.session_path else MemorySession()
-            self._client = TelegramClient(session, self.api_id, self.api_hash, loop=self._loop)
+            self._client = TelegramClient(
+                session,
+                self.api_id,
+                self.api_hash,
+                loop=self._loop,
+                connection_retries=3,
+                retry_delay=1,
+                timeout=15,
+            )
         if not self._client.is_connected():
             await self._client.connect()
         if not await self._client.is_user_authorized():
