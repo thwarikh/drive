@@ -47,8 +47,24 @@ def get_launch_command() -> str:
 
 
 def enable_autostart() -> bool:
-    """Register per-user logon task in Windows Task Scheduler (interactive session)."""
+    """Register per-user logon startup in Registry Run and Task Scheduler."""
     cmd = get_launch_command()
+    reg_ok = False
+    task_ok = False
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+            0,
+            winreg.KEY_SET_VALUE,
+        ) as key:
+            winreg.SetValueEx(key, "TelegramDrive", 0, winreg.REG_SZ, cmd)
+            reg_ok = True
+    except Exception as exc:
+        logger.warning("Failed to set HKCU Run autostart: %s", exc)
+
     try:
         res = subprocess.run(
             [
@@ -68,16 +84,30 @@ def enable_autostart() -> bool:
             text=True,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
-        if res.returncode == 0:
-            return True
-        logger.warning("schtasks create failed: %s", res.stderr.strip())
+        task_ok = res.returncode == 0
     except Exception as exc:
         logger.warning("Failed to configure Task Scheduler autostart: %s", exc)
-    return False
+    return reg_ok or task_ok
 
 
 def disable_autostart() -> bool:
-    """Remove per-user logon task from Windows Task Scheduler."""
+    """Remove per-user logon startup from Registry Run and Task Scheduler."""
+    ok = False
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+            0,
+            winreg.KEY_SET_VALUE,
+        ) as key:
+            winreg.DeleteValue(key, "TelegramDrive")
+            ok = True
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
     try:
         res = subprocess.run(
             ["schtasks", "/Delete", "/TN", _TASK_NAME, "/F"],
@@ -85,12 +115,25 @@ def disable_autostart() -> bool:
             text=True,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
-        return res.returncode == 0
+        ok = ok or (res.returncode == 0)
     except Exception:
-        return False
+        pass
+    return ok
 
 
 def is_autostart_enabled() -> bool:
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+        ) as key:
+            val, _ = winreg.QueryValueEx(key, "TelegramDrive")
+            if val:
+                return True
+    except Exception:
+        pass
     try:
         res = subprocess.run(
             ["schtasks", "/Query", "/TN", _TASK_NAME],

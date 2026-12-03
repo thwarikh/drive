@@ -26,7 +26,7 @@ from winfspy.plumbing.win32_filetime import filetime_now
 
 from windows_client.cache.manager import CacheManager
 from windows_client.database.local_db import LocalDatabase
-from windows_client.metadata.client import CloudMetadataClient
+from windows_client.metadata.client import CloudApiError, CloudMetadataClient
 from windows_client.telegram.upload_engine import UploadEngine
 
 logger = logging.getLogger(__name__)
@@ -513,7 +513,11 @@ class TelegramDriveOperations(BaseFileSystemOperations):
                 now = int(time.time())
                 if file_context.is_dir and file_context.entity_id:
                     if self.cloud_client:
-                        self.cloud_client.delete_folder(file_context.entity_id)
+                        try:
+                            self.cloud_client.delete_folder(file_context.entity_id)
+                        except CloudApiError as exc:
+                            if exc.status_code != 404:
+                                raise
                     if file_context.record:
                         rec = dict(file_context.record)
                         rec["is_deleted"] = 1
@@ -521,7 +525,11 @@ class TelegramDriveOperations(BaseFileSystemOperations):
                         self.db.upsert_folder(rec)
                 elif file_context.entity_id:
                     if self.cloud_client:
-                        self.cloud_client.delete_file(file_context.entity_id)
+                        try:
+                            self.cloud_client.delete_file(file_context.entity_id)
+                        except CloudApiError as exc:
+                            if exc.status_code != 404:
+                                raise
                     if file_context.record:
                         rec = dict(file_context.record)
                         rec["is_deleted"] = 1

@@ -155,9 +155,7 @@ class MainWindow(QMainWindow):
         self._setup_tray()
         self.upload_dialog = UploadProgressDialog(
             self,
-            on_cancel=lambda op_id: self.controller.upload_engine.cancel(op_id)
-            if self.controller.upload_engine
-            else None,
+            on_cancel=self._cancel_transfer,
         )
         self.controller.on_upload_progress = self.upload_dialog.notify_progress
         if self.controller.upload_engine:
@@ -704,6 +702,12 @@ class MainWindow(QMainWindow):
             subprocess.Popen(["explorer.exe", drive])
         else:
             QMessageBox.information(self, "Drive Not Mounted", f"{drive} is not currently mounted.")
+
+    def _cancel_transfer(self, transfer_id: str) -> None:
+        if self.controller.upload_engine:
+            self.controller.upload_engine.cancel(transfer_id)
+        if self.controller.cache_manager:
+            self.controller.cache_manager.cancel(transfer_id)
 
     def _sync_now(self) -> None:
         if self.controller.sync_engine:

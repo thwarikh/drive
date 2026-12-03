@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import logging
 import shutil
 import threading
@@ -38,6 +39,15 @@ class CacheManager:
         self._file_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         self._pinned_files: set[str] = set()
+        self._cancelled_downloads: set[str] = set()
+
+    def cancel(self, file_id: str) -> None:
+        with self._locks_guard:
+            self._cancelled_downloads.add(file_id)
+
+    def is_cancelled(self, file_id: str) -> bool:
+        with self._locks_guard:
+            return file_id in self._cancelled_downloads
 
     def _get_file_lock(self, file_id: str) -> threading.Lock:
         with self._locks_guard:
@@ -84,7 +94,12 @@ class CacheManager:
             expected_sha = file_rec.get("sha256", "")
             expected_size = int(file_rec.get("size_bytes", 0) or 0)
 
+            with self._locks_guard:
+                self._cancelled_downloads.discard(file_id)
+
             def _dl_cb(done: int, total: int) -> None:
+                if self.is_cancelled(file_id):
+                    raise RuntimeError("Download cancelled by user")
                 if progress_callback:
                     progress_callback(done, total)
                 if self.on_progress:
@@ -102,12 +117,16 @@ class CacheManager:
                     and file_rec.get("telegram_channel_id")
                     and file_rec.get("telegram_message_id")
                 ):
-                    self.telegram_client.download_to_path(
-                        channel_id=str(file_rec["telegram_channel_id"]),
-                        message_id=int(file_rec["telegram_message_id"]),
-                        dest_path=part_path,
-                        progress_callback=_dl_cb,
-                    )
+                    dl_fn = self.telegram_client.download_to_path
+                    dl_kwargs: dict[str, Any] = {
+                        "channel_id": str(file_rec["telegram_channel_id"]),
+                        "message_id": int(file_rec["telegram_message_id"]),
+                        "dest_path": part_path,
+                        "progress_callback": _dl_cb,
+                    }
+                    if "cancel_check" in inspect.signature(dl_fn).parameters:
+                        dl_kwargs["cancel_check"] = lambda: self.is_cancelled(file_id)
+                    dl_fn(**dl_kwargs)
                     hasher = hashlib.sha256()
                     copied = 0
                     with part_path.open("rb") as fh:

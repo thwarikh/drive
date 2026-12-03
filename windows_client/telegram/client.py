@@ -104,6 +104,7 @@ class TelegramLocalClient:
         file_path: Path,
         caption: str | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> TelegramUploadResult:
         """Upload a local file up to 2,000 MB via Local Bot API Server file:// URI."""
         abs_path = file_path.resolve()
@@ -131,6 +132,9 @@ class TelegramLocalClient:
         }
         if caption:
             payload["caption"] = caption[:1024]
+
+        if cancel_check and cancel_check():
+            raise RuntimeError("Upload cancelled by user")
 
         result = self._call("sendDocument", json_body=payload, timeout=self._timeout)
         if progress_callback:

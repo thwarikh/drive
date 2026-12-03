@@ -34,6 +34,11 @@ from windows_client.telegram.client import (
 
 logger = logging.getLogger(__name__)
 
+
+class TransferCancelledError(RuntimeError):
+    """Raised when an active upload or download is cancelled."""
+
+
 _T = TypeVar("_T")
 _PART_SIZE = 512 * 1024  # 512 KB (Telegram max chunk size)
 _PARALLEL_WORKERS = 8
@@ -177,6 +182,7 @@ class TelegramMtprotoClient:
         file_path: Path,
         size_bytes: int,
         progress_callback: Callable[[int, int], None] | None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> InputFile | InputFileBig:
         total_parts = math.ceil(size_bytes / _PART_SIZE)
         is_big = size_bytes > 10 * 1024 * 1024
@@ -196,6 +202,8 @@ class TelegramMtprotoClient:
             nonlocal uploaded_bytes
             with file_path.open("rb") as fh:
                 while True:
+                    if cancel_check and cancel_check():
+                        raise TransferCancelledError("Upload cancelled by user")
                     try:
                         part_idx = work_q.get_nowait()
                     except asyncio.QueueEmpty:
@@ -208,6 +216,8 @@ class TelegramMtprotoClient:
                         else SaveFilePartRequest(tg_file_id, part_idx, chunk)
                     )
                     await sender.send(req)
+                    if cancel_check and cancel_check():
+                        raise TransferCancelledError("Upload cancelled by user")
                     async with uploaded_lock:
                         uploaded_bytes += len(chunk)
                         if progress_callback:
@@ -230,6 +240,7 @@ class TelegramMtprotoClient:
         file_path: Path,
         caption: str | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> TelegramUploadResult:
         abs_path = file_path.resolve()
         if not abs_path.is_file():
@@ -245,7 +256,7 @@ class TelegramMtprotoClient:
             if size_bytes >= _PARALLEL_THRESHOLD:
                 try:
                     input_file = await self._parallel_upload(
-                        client, abs_path, size_bytes, progress_callback
+                        client, abs_path, size_bytes, progress_callback, cancel_check
                     )
                     msg = await client.send_file(
                         entity,
@@ -253,6 +264,8 @@ class TelegramMtprotoClient:
                         caption=caption[:1024] if caption else None,
                         force_document=True,
                     )
+                except TransferCancelledError:
+                    raise
                 except Exception as exc:
                     logger.warning("Parallel upload fallback to sequential: %s", exc)
                     msg = await client.send_file(
@@ -291,6 +304,7 @@ class TelegramMtprotoClient:
         message_id: int,
         dest_path: Path,
         progress_callback: Callable[[int, int], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> Path:
         dest_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -333,6 +347,8 @@ class TelegramMtprotoClient:
                         nonlocal downloaded
                         with dest_path.open("r+b") as fh:
                             while True:
+                                if cancel_check and cancel_check():
+                                    raise TransferCancelledError("Download cancelled by user")
                                 try:
                                     idx = work_q.get_nowait()
                                 except asyncio.QueueEmpty:
@@ -345,6 +361,8 @@ class TelegramMtprotoClient:
                                         limit=_PART_SIZE,
                                     )
                                 )
+                                if cancel_check and cancel_check():
+                                    raise TransferCancelledError("Download cancelled by user")
                                 chunk = res.bytes
                                 fh.seek(offset)
                                 fh.write(chunk)
@@ -359,12 +377,16 @@ class TelegramMtprotoClient:
                     finally:
                         await self._close_senders(senders)
                     return dest_path
+                except TransferCancelledError:
+                    raise
                 except Exception as exc:
                     logger.warning("Parallel download fallback to sequential: %s", exc)
 
             downloaded = 0
             with dest_path.open("wb") as fh:
                 async for chunk in client.iter_download(msg.media, request_size=_PART_SIZE):
+                    if cancel_check and cancel_check():
+                        raise TransferCancelledError("Download cancelled by user")
                     fh.write(chunk)
                     downloaded += len(chunk)
                     if progress_callback:

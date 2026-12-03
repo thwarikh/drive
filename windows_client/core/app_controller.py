@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from windows_client.cache.manager import CacheManager
+from windows_client.core.autostart import enable_autostart, is_autostart_enabled
 from windows_client.core.config import AppSettings, ConfigManager
 from windows_client.database.local_db import LocalDatabase
 from windows_client.filesystem.tg_drive_fs import TelegramDriveOperations, mount_drive
@@ -70,6 +71,8 @@ class AppController:
     def start_services(self) -> None:
         """Initialize Telegram Local Bot API, Cloudflare sync, upload engine, and mount T:."""
         self.settings = self.config.load_settings()
+        if self.settings.auto_start and not is_autostart_enabled():
+            enable_autostart()
         secrets = self.load_secrets()
 
         bot_token = str(secrets.get("bot_token", ""))

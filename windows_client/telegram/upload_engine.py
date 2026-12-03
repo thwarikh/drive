@@ -95,6 +95,10 @@ class UploadEngine:
             self._worker.join(timeout=5.0)
             self._worker = None
 
+    def is_cancelled(self, operation_id: str) -> bool:
+        with self._lock:
+            return operation_id in self._cancelled
+
     def cancel(self, operation_id: str) -> None:
         with self._lock:
             self._cancelled.add(operation_id)
@@ -181,6 +185,8 @@ class UploadEngine:
                 self.on_progress(task.operation_id, task.file_name, 0, size_bytes, "uploading")
 
             def _cb(sent: int, total: int) -> None:
+                if self.is_cancelled(task.operation_id):
+                    raise RuntimeError("Upload cancelled by user")
                 if self.on_progress:
                     self.on_progress(task.operation_id, task.file_name, sent, total or size_bytes, "uploading")
 
@@ -190,6 +196,7 @@ class UploadEngine:
                     file_path=task.temp_file_path,
                     caption=task.file_name,
                     progress_callback=_cb,
+                    cancel_check=lambda: self.is_cancelled(task.operation_id),
                 )
             except TypeError:
                 tg_result = self.telegram_client.send_document(
@@ -248,6 +255,8 @@ class UploadEngine:
         recovered = 0
         for op in self.db.get_recoverable_operations():
             if op["entity_type"] != "file" or op["action"] != "create":
+                continue
+            if op["status"] not in ("pending", "uploading", "uploaded_pending_commit"):
                 continue
             payload = json.loads(op["payload_json"])
             if op["status"] == "uploaded_pending_commit" and op["telegram_message_id"]:
@@ -309,14 +318,22 @@ class UploadEngine:
             try:
                 self.process_task(task)
             except Exception as exc:
-                logger.exception("Upload failed for operation %s", task.operation_id)
-                if self.on_progress:
-                    self.on_progress(task.operation_id, task.file_name, 0, 0, "failed")
-                self.db.mark_operation_status(
-                    task.operation_id,
-                    "failed",
-                    last_error=str(exc),
-                    increment_retry=True,
-                )
+                if self.is_cancelled(task.operation_id):
+                    logger.info("Upload cancelled for operation %s", task.operation_id)
+                    self.db.mark_operation_status(task.operation_id, "cancelled")
+                    self.db.remove_file_permanently(task.file_id)
+                    task.temp_file_path.unlink(missing_ok=True)
+                    if self.on_progress:
+                        self.on_progress(task.operation_id, task.file_name, 0, 0, "cancelled")
+                else:
+                    logger.exception("Upload failed for operation %s", task.operation_id)
+                    if self.on_progress:
+                        self.on_progress(task.operation_id, task.file_name, 0, 0, "failed")
+                    self.db.mark_operation_status(
+                        task.operation_id,
+                        "failed",
+                        last_error=str(exc),
+                        increment_retry=True,
+                    )
             finally:
                 self._queue.task_done()

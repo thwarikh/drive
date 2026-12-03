@@ -108,6 +108,12 @@ class UploadProgressDialog(QDialog):
             QTimer.singleShot(900, self.hide)
             return
 
+        if status == "cancelled":
+            self.header_lbl.setText("Cancelled")
+            self.file_lbl.setText(file_name)
+            QTimer.singleShot(600, self.hide)
+            return
+
         if status == "failed":
             self.header_lbl.setText(
                 "Download Failed" if self._is_download else "Upload Failed"
