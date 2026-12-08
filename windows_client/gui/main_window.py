@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QSpinBox,
     QStackedWidget,
@@ -40,6 +41,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from windows_client import __version__
 from windows_client.core.app_controller import AppController
 from windows_client.core.autostart import (
     disable_autostart,
@@ -93,8 +95,8 @@ class MainWindow(QMainWindow):
         self.log_file = log_file or (controller.config.logs_dir / "app.log")
         self.current_folder_id: str | None = None
 
-        self.setWindowTitle("Telegram Drive")
-        self.resize(1120, 720)
+        self.setWindowTitle(f"Telegram Drive v{__version__}")
+        self.resize(1180, 740)
         self._apply_theme(self.controller.settings.theme)
 
         central = QWidget()
@@ -104,39 +106,111 @@ class MainWindow(QMainWindow):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        sidebar_container = QWidget()
-        sidebar_container.setFixedWidth(220)
+        sidebar_container = QFrame()
+        sidebar_container.setObjectName("SidebarContainer")
+        sidebar_container.setFixedWidth(238)
         sidebar_layout = QVBoxLayout(sidebar_container)
-        sidebar_layout.setContentsMargins(0, 0, 0, 0)
-        sidebar_layout.setSpacing(0)
+        sidebar_layout.setContentsMargins(10, 14, 10, 14)
+        sidebar_layout.setSpacing(10)
 
         brand_bar = QHBoxLayout()
-        brand_bar.setContentsMargins(14, 14, 14, 10)
+        brand_bar.setContentsMargins(8, 2, 8, 6)
         brand_bar.setSpacing(10)
         logo_lbl = QLabel()
         logo_path = _resolve_asset("logo_transparent.png")
         if logo_path:
             logo_lbl.setPixmap(
                 QPixmap(str(logo_path)).scaled(
-                    28, 28, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                    30, 30, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
                 )
             )
         brand_title = QLabel("Telegram Drive")
-        brand_title.setStyleSheet("font-size: 15px; font-weight: 700;")
+        brand_title.setObjectName("BrandTitle")
         brand_bar.addWidget(logo_lbl)
         brand_bar.addWidget(brand_title)
         brand_bar.addStretch()
         sidebar_layout.addLayout(brand_bar)
+
+        new_fab = QPushButton("＋  New")
+        new_fab.setObjectName("NewFabButton")
+        new_menu = QMenu(new_fab)
+        act_new_folder = new_menu.addAction("New Folder")
+        act_new_folder.triggered.connect(self._create_folder_prompt)
+        act_upload = new_menu.addAction("File Upload")
+        act_upload.triggered.connect(self._upload_file_prompt)
+        new_menu.addSeparator()
+        act_sync = new_menu.addAction("Sync Now")
+        act_sync.triggered.connect(self._sync_now)
+        new_fab.setMenu(new_menu)
+        sidebar_layout.addWidget(new_fab)
 
         self.sidebar = QListWidget()
         self.sidebar.setObjectName("Sidebar")
         for title in self.PAGES:
             self.sidebar.addItem(title)
         sidebar_layout.addWidget(self.sidebar, 1)
+
+        storage_card = QFrame()
+        storage_card.setObjectName("StorageCard")
+        storage_layout = QVBoxLayout(storage_card)
+        storage_layout.setContentsMargins(8, 6, 8, 4)
+        storage_layout.setSpacing(6)
+        storage_title = QLabel("Storage")
+        storage_title.setObjectName("StorageTitle")
+        self.storage_bar = QProgressBar()
+        self.storage_bar.setObjectName("StorageBar")
+        self.storage_bar.setTextVisible(False)
+        self.storage_bar.setRange(0, 1000)
+        self.storage_bar.setValue(0)
+        self.storage_detail_lbl = QLabel("0 B of 1 TB used")
+        self.storage_detail_lbl.setObjectName("StorageDetail")
+        storage_layout.addWidget(storage_title)
+        storage_layout.addWidget(self.storage_bar)
+        storage_layout.addWidget(self.storage_detail_lbl)
+        sidebar_layout.addWidget(storage_card)
+
+        ver_footer = QLabel(f"Version {__version__}")
+        ver_footer.setObjectName("SidebarVersionFooter")
+        sidebar_layout.addWidget(ver_footer)
+
         root_layout.addWidget(sidebar_container)
 
+        right_area = QWidget()
+        right_layout = QVBoxLayout(right_area)
+        right_layout.setContentsMargins(0, 10, 14, 14)
+        right_layout.setSpacing(10)
+
+        top_bar = QFrame()
+        top_bar.setObjectName("TopBar")
+        top_layout = QHBoxLayout(top_bar)
+        top_layout.setContentsMargins(4, 2, 4, 2)
+        top_layout.setSpacing(10)
+
+        self.drive_search_edit = QLineEdit()
+        self.drive_search_edit.setObjectName("DriveSearchBar")
+        self.drive_search_edit.setPlaceholderText("Search in Drive")
+        self.drive_search_edit.textChanged.connect(self._on_search_changed)
+        top_layout.addWidget(self.drive_search_edit, 1)
+
+        self.top_mount_btn = QPushButton(f"Mount {self.controller.settings.drive_letter}")
+        self.top_mount_btn.setObjectName("SecondaryButton")
+        self.top_mount_btn.clicked.connect(self._toggle_mount)
+        top_layout.addWidget(self.top_mount_btn)
+
+        version_badge = QLabel(f"v{__version__}")
+        version_badge.setObjectName("VersionBadge")
+        top_layout.addWidget(version_badge)
+        right_layout.addWidget(top_bar)
+
+        content_surface = QFrame()
+        content_surface.setObjectName("ContentSurface")
+        content_layout = QVBoxLayout(content_surface)
+        content_layout.setContentsMargins(0, 0, 0, 0)
         self.stack = QStackedWidget()
-        root_layout.addWidget(self.stack, 1)
+        content_layout.addWidget(self.stack)
+        right_layout.addWidget(content_surface, 1)
+
+        root_layout.addWidget(right_area, 1)
 
         self._build_dashboard_page()
         self._build_drive_page()
@@ -272,10 +346,10 @@ class MainWindow(QMainWindow):
         self.mount_btn = QPushButton("Mount T: Drive")
         self.mount_btn.clicked.connect(self._toggle_mount)
         open_exp = QPushButton("Open in File Explorer")
-        open_exp.setProperty("class", "Secondary")
+        open_exp.setObjectName("SecondaryButton")
         open_exp.clicked.connect(self._open_explorer)
         sync_btn = QPushButton("Sync Now")
-        sync_btn.setProperty("class", "Secondary")
+        sync_btn.setObjectName("SecondaryButton")
         sync_btn.clicked.connect(self._sync_now)
 
         actions.addWidget(self.mount_btn)
@@ -294,17 +368,25 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(24, 24, 24, 24)
 
         top = QHBoxLayout()
+        title_box = QVBoxLayout()
+        title_box.setSpacing(2)
         title = QLabel("My Drive")
-        title.setStyleSheet("font-size: 20px; font-weight: 700;")
+        title.setObjectName("PageTitle")
+        self.drive_breadcrumb_lbl = QLabel("My Drive")
+        self.drive_breadcrumb_lbl.setObjectName("BreadcrumbLabel")
+        title_box.addWidget(title)
+        title_box.addWidget(self.drive_breadcrumb_lbl)
+
         up_btn = QPushButton("Root")
-        up_btn.setProperty("class", "Secondary")
+        up_btn.setObjectName("SecondaryButton")
         up_btn.clicked.connect(lambda: self._load_drive_folder(None))
         new_folder_btn = QPushButton("New Folder")
+        new_folder_btn.setObjectName("SecondaryButton")
         new_folder_btn.clicked.connect(self._create_folder_prompt)
         upload_btn = QPushButton("Upload File")
         upload_btn.clicked.connect(self._upload_file_prompt)
 
-        top.addWidget(title)
+        top.addLayout(title_box)
         top.addStretch()
         top.addWidget(up_btn)
         top.addWidget(new_folder_btn)
@@ -312,8 +394,12 @@ class MainWindow(QMainWindow):
         layout.addLayout(top)
 
         self.drive_table = QTableWidget(0, 4)
-        self.drive_table.setHorizontalHeaderLabels(["Name", "Type", "Size", "Updated"])
+        self.drive_table.setHorizontalHeaderLabels(["Name", "Type", "Size", "Modified"])
         self.drive_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.drive_table.verticalHeader().setVisible(False)
+        self.drive_table.setShowGrid(False)
+        self.drive_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.drive_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.drive_table.doubleClicked.connect(self._on_drive_double_click)
         layout.addWidget(self.drive_table)
         self.stack.addWidget(page)
@@ -341,7 +427,7 @@ class MainWindow(QMainWindow):
         top.addWidget(QLabel("Recycle Bin", styleSheet="font-size: 20px; font-weight: 700;"))
         top.addStretch()
         refresh_btn = QPushButton("Refresh")
-        refresh_btn.setProperty("class", "Secondary")
+        refresh_btn.setObjectName("SecondaryButton")
         refresh_btn.clicked.connect(self._refresh_trash)
         top.addWidget(refresh_btn)
         layout.addLayout(top)
@@ -362,7 +448,7 @@ class MainWindow(QMainWindow):
         top.addWidget(QLabel("Connected Devices", styleSheet="font-size: 20px; font-weight: 700;"))
         top.addStretch()
         ref = QPushButton("Refresh Devices")
-        ref.setProperty("class", "Secondary")
+        ref.setObjectName("SecondaryButton")
         ref.clicked.connect(self._refresh_devices)
         top.addWidget(ref)
         layout.addLayout(top)
@@ -410,7 +496,7 @@ class MainWindow(QMainWindow):
         save_btn = QPushButton("Save Credentials (DPAPI)")
         save_btn.clicked.connect(self._save_telegram_settings)
         test_btn = QPushButton("Test Telegram Connection")
-        test_btn.setProperty("class", "Secondary")
+        test_btn.setObjectName("SecondaryButton")
         test_btn.clicked.connect(self._test_telegram_connection)
         btns.addWidget(save_btn)
         btns.addWidget(test_btn)
@@ -453,10 +539,10 @@ class MainWindow(QMainWindow):
         login_btn = QPushButton("Login This PC")
         login_btn.clicked.connect(lambda: self._cloud_auth(register=False))
         save_sync = QPushButton("Save Sync Settings")
-        save_sync.setProperty("class", "Secondary")
+        save_sync.setObjectName("SecondaryButton")
         save_sync.clicked.connect(self._save_sync_settings)
         now_btn = QPushButton("Sync Now")
-        now_btn.setProperty("class", "Secondary")
+        now_btn.setObjectName("SecondaryButton")
         now_btn.clicked.connect(self._sync_now)
         btns.addWidget(reg_btn)
         btns.addWidget(login_btn)
@@ -490,7 +576,7 @@ class MainWindow(QMainWindow):
         save_cache = QPushButton("Save Limit")
         save_cache.clicked.connect(self._save_cache_limit)
         clear_btn = QPushButton("Clear Unpinned Cache")
-        clear_btn.setProperty("class", "Danger")
+        clear_btn.setObjectName("DangerButton")
         clear_btn.clicked.connect(self._clear_cache)
         btns.addWidget(save_cache)
         btns.addWidget(clear_btn)
@@ -520,6 +606,7 @@ class MainWindow(QMainWindow):
         form.addRow("Virtual Drive Letter:", self.drive_letter_edit)
         form.addRow("Startup:", self.autostart_chk)
         form.addRow("Theme:", self.theme_combo)
+        form.addRow("App Version:", QLabel(f"v{__version__}"))
         layout.addLayout(form)
 
         save_btn = QPushButton("Save Settings")
@@ -538,7 +625,7 @@ class MainWindow(QMainWindow):
         top.addWidget(QLabel("Logs and Diagnostics", styleSheet="font-size: 20px; font-weight: 700;"))
         top.addStretch()
         ref = QPushButton("Refresh Logs")
-        ref.setProperty("class", "Secondary")
+        ref.setObjectName("SecondaryButton")
         ref.clicked.connect(self._refresh_logs)
         top.addWidget(ref)
         layout.addLayout(top)
@@ -565,6 +652,15 @@ class MainWindow(QMainWindow):
             if self.controller.is_mounted
             else f"Mount {self.controller.settings.drive_letter}"
         )
+        self.top_mount_btn.setText(
+            f"Unmount {self.controller.settings.drive_letter}"
+            if self.controller.is_mounted
+            else f"Mount {self.controller.settings.drive_letter}"
+        )
+        used_bytes = self.controller.db.get_used_bytes()
+        quota_bytes = 1024**4
+        self.storage_bar.setValue(min(1000, int((used_bytes * 1000) / quota_bytes)))
+        self.storage_detail_lbl.setText(f"{_format_bytes(used_bytes)} of 1 TB used")
         self.dash_labels["tg_status"].setText(
             "Connected" if self.controller.telegram_connected else "Disconnected"
         )
@@ -585,13 +681,27 @@ class MainWindow(QMainWindow):
         self._load_drive_folder(self.current_folder_id)
         self._refresh_transfers()
 
+    def _on_search_changed(self, text: str) -> None:
+        if text.strip() and self.stack.currentIndex() != 1:
+            self.sidebar.setCurrentRow(1)
+        self._load_drive_folder(self.current_folder_id)
+
     def _load_drive_folder(self, folder_id: str | None) -> None:
         self.current_folder_id = folder_id
+        self.drive_breadcrumb_lbl.setText("My Drive" if folder_id is None else f"My Drive  ›  Folder ({folder_id[:8]})")
         folders, files = self.controller.db.list_directory(folder_id)
+        query = self.drive_search_edit.text().strip().lower() if hasattr(self, "drive_search_edit") else ""
+        if query:
+            folders = [fld for fld in folders if query in fld["name"].lower()]
+            files = [fil for fil in files if query in fil["name"].lower()]
+
+        dir_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon)
+        file_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
+
         self.drive_table.setRowCount(len(folders) + len(files))
         row = 0
         for fld in folders:
-            item = QTableWidgetItem(fld["name"])
+            item = QTableWidgetItem(dir_icon, fld["name"])
             item.setData(Qt.ItemDataRole.UserRole, ("folder", fld["id"]))
             self.drive_table.setItem(row, 0, item)
             self.drive_table.setItem(row, 1, QTableWidgetItem("Folder"))
@@ -599,9 +709,10 @@ class MainWindow(QMainWindow):
             self.drive_table.setItem(
                 row, 3, QTableWidgetItem(datetime.fromtimestamp(fld["updated_at"]).strftime("%Y-%m-%d %H:%M"))
             )
+            self.drive_table.setRowHeight(row, 38)
             row += 1
         for fil in files:
-            item = QTableWidgetItem(fil["name"])
+            item = QTableWidgetItem(file_icon, fil["name"])
             item.setData(Qt.ItemDataRole.UserRole, ("file", fil["id"]))
             self.drive_table.setItem(row, 0, item)
             self.drive_table.setItem(row, 1, QTableWidgetItem("File"))
@@ -609,6 +720,7 @@ class MainWindow(QMainWindow):
             self.drive_table.setItem(
                 row, 3, QTableWidgetItem(datetime.fromtimestamp(fil["updated_at"]).strftime("%Y-%m-%d %H:%M"))
             )
+            self.drive_table.setRowHeight(row, 38)
             row += 1
 
     def _on_drive_double_click(self, index) -> None:

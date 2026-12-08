@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0] - 2026-12-08
+### Changed
+- Redesigned desktop UI (`windows_client/gui/main_window.py`, `theme.py`) to match Google Drive (top Search in Drive bar, `+ New` button, pill navigation sidebar, real-time Storage usage meter, clean rounded content surface, and visible `v1.2.0` version badges).
+- Unified Windows 11-style batch transfer progress dialog with 0–100% live `SpeedGraphWidget`.
+- Improved MTProto transfer throughput (16 parallel connections with 2x pipelining) and immediate cache eviction on file `close()`.
+- Fixed `T:` virtual drive used space reporting using real database file sizes (`get_used_bytes()`).
+
 ## [1.1.0] - 2026-12-02
 ### Added
 - Built-in Telethon MTProto Bot Engine (`windows_client/telegram/mtproto_client.py`) supporting 2,000 MB uploads/downloads and partial range streaming using Bot Token + API ID + API Hash without requiring external `telegram-bot-api.exe`.
