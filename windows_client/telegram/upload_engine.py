@@ -146,6 +146,9 @@ class UploadEngine:
                 mime_type=mime,
             )
         )
+        if self.on_progress:
+            sz = temp_file_path.stat().st_size if temp_file_path.is_file() else 0
+            self.on_progress(op_id, file_name, 0, sz, "queued")
         return op_id
 
     def process_task(self, task: UploadTask) -> dict[str, Any]:

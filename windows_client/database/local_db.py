@@ -408,3 +408,11 @@ class LocalDatabase:
         with self._lock:
             val = self._conn.execute("SELECT COALESCE(SUM(size_bytes), 0) FROM cache_entries").fetchone()[0]
             return int(val)
+
+    def get_used_bytes(self) -> int:
+        """Return total size in bytes of all non-deleted files stored in Telegram Drive."""
+        with self._lock:
+            val = self._conn.execute(
+                "SELECT COALESCE(SUM(size_bytes), 0) FROM files WHERE is_deleted = 0"
+            ).fetchone()[0]
+            return int(val)

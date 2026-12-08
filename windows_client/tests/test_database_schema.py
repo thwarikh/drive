@@ -120,5 +120,6 @@ def test_local_database_crud_and_crash_recovery(tmp_path: Path) -> None:
 
         counts = db.get_counts()
         assert counts == {"files": 1, "folders": 1, "pending_operations": 0}
+        assert db.get_used_bytes() == 1024
     finally:
         db.close()

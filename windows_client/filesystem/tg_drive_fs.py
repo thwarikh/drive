@@ -168,11 +168,12 @@ class TelegramDriveOperations(BaseFileSystemOperations):
     # --- Volume & Security ---
 
     def get_volume_info(self) -> dict[str, Any]:
-        # Report virtual cloud capacity (e.g., 1 TB) minus cached/stored bytes
-        total = 1024 * 1024 * 1024 * 1024
+        used = self.db.get_used_bytes()
+        min_capacity = 1024 * 1024 * 1024 * 1024  # 1 TB base virtual capacity
+        total = max(min_capacity, used + min_capacity)
         return {
             "total_size": total,
-            "free_size": total - 1024 * 1024,
+            "free_size": max(0, total - used),
             "volume_label": self.volume_label[:32],
         }
 
