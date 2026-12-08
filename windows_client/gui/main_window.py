@@ -98,7 +98,8 @@ class MainWindow(QMainWindow):
         self.current_folder_id: str | None = None
 
         self.setWindowTitle(f"Telegram Drive v{__version__}")
-        self.resize(1180, 740)
+        self.resize(1200, 780)
+        self.setMinimumSize(1040, 720)
         self._apply_theme(self.controller.settings.theme)
 
         central = QWidget()
@@ -148,14 +149,32 @@ class MainWindow(QMainWindow):
 
         self.sidebar = QListWidget()
         self.sidebar.setObjectName("Sidebar")
-        for title in self.PAGES:
-            self.sidebar.addItem(title)
+        self.sidebar.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sidebar.setIconSize(QSize(16, 16))
+        page_icons = [
+            QStyle.StandardPixmap.SP_DesktopIcon,
+            QStyle.StandardPixmap.SP_DirIcon,
+            QStyle.StandardPixmap.SP_ArrowUp,
+            QStyle.StandardPixmap.SP_TrashIcon,
+            QStyle.StandardPixmap.SP_ComputerIcon,
+            QStyle.StandardPixmap.SP_DriveNetIcon,
+            QStyle.StandardPixmap.SP_BrowserReload,
+            QStyle.StandardPixmap.SP_DriveHDIcon,
+            QStyle.StandardPixmap.SP_FileDialogDetailedView,
+            QStyle.StandardPixmap.SP_FileIcon,
+        ]
+        for idx, title in enumerate(self.PAGES):
+            icon = self.style().standardIcon(page_icons[idx])
+            item = QListWidgetItem(icon, title)
+            item.setSizeHint(QSize(0, 36))
+            self.sidebar.addItem(item)
         sidebar_layout.addWidget(self.sidebar, 1)
 
         storage_card = QFrame()
         storage_card.setObjectName("StorageCard")
         storage_layout = QVBoxLayout(storage_card)
-        storage_layout.setContentsMargins(8, 6, 8, 4)
+        storage_layout.setContentsMargins(12, 10, 12, 10)
         storage_layout.setSpacing(6)
         storage_title = QLabel("Storage")
         storage_title.setObjectName("StorageTitle")
@@ -306,16 +325,23 @@ class MainWindow(QMainWindow):
 
     def _build_dashboard_page(self) -> None:
         page = QWidget()
+        page.setObjectName("PageWidget")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(16)
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(18)
 
+        header_box = QVBoxLayout()
+        header_box.setSpacing(4)
         header = QLabel("Dashboard")
         header.setObjectName("PageTitle")
-        layout.addWidget(header)
+        sub = QLabel("Live overview of your virtual drive, Telegram engine, and cloud sync.")
+        sub.setObjectName("PageSubtitle")
+        header_box.addWidget(header)
+        header_box.addWidget(sub)
+        layout.addLayout(header_box)
 
         grid = QGridLayout()
-        grid.setSpacing(12)
+        grid.setSpacing(14)
         self.dash_labels: dict[str, QLabel] = {}
         cards = [
             ("drive_status", "Mounted Drive"),
@@ -330,9 +356,10 @@ class MainWindow(QMainWindow):
         for idx, (key, title) in enumerate(cards):
             card = QFrame()
             card.setObjectName("Card")
+            card.setMinimumHeight(88)
             cl = QVBoxLayout(card)
-            cl.setContentsMargins(16, 14, 16, 14)
-            cl.setSpacing(6)
+            cl.setContentsMargins(18, 14, 18, 14)
+            cl.setSpacing(8)
             t_lbl = QLabel(title)
             t_lbl.setObjectName("CardTitle")
             v_lbl = QLabel("—")
@@ -344,7 +371,17 @@ class MainWindow(QMainWindow):
 
         layout.addLayout(grid)
 
+        actions_card = QFrame()
+        actions_card.setObjectName("SectionCard")
+        ac_layout = QVBoxLayout(actions_card)
+        ac_layout.setContentsMargins(18, 16, 18, 16)
+        ac_layout.setSpacing(12)
+        ac_title = QLabel("Quick Actions")
+        ac_title.setObjectName("SectionTitle")
+        ac_layout.addWidget(ac_title)
+
         actions = QHBoxLayout()
+        actions.setSpacing(10)
         self.mount_btn = QPushButton("Mount T: Drive")
         self.mount_btn.clicked.connect(self._toggle_mount)
         open_exp = QPushButton("Open in File Explorer")
@@ -358,7 +395,8 @@ class MainWindow(QMainWindow):
         actions.addWidget(open_exp)
         actions.addWidget(sync_btn)
         actions.addStretch()
-        layout.addLayout(actions)
+        ac_layout.addLayout(actions)
+        layout.addWidget(actions_card)
         layout.addStretch()
         self.stack.addWidget(page)
 
@@ -503,19 +541,36 @@ class MainWindow(QMainWindow):
 
     def _build_telegram_page(self) -> None:
         page = QWidget()
+        page.setObjectName("PageWidget")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.addWidget(QLabel("Telegram Connection Setup", styleSheet="font-size: 20px; font-weight: 700;"))
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(16)
+        title = QLabel("Telegram Connection")
+        title.setObjectName("PageTitle")
+        layout.addWidget(title)
 
+        guide_card = QFrame()
+        guide_card.setObjectName("SectionCard")
+        gc_layout = QVBoxLayout(guide_card)
+        gc_layout.setContentsMargins(18, 14, 18, 14)
         guide = QLabel(
             "1. Create a bot via @BotFather and paste the Bot Token.\n"
             "2. Enter API ID & API Hash from https://my.telegram.org (developer credentials, no phone login).\n"
             "3. Add the bot as an Administrator to your Private Channel and enter the Channel ID (e.g., -100...)."
         )
+        guide.setObjectName("PageSubtitle")
         guide.setWordWrap(True)
-        layout.addWidget(guide)
+        gc_layout.addWidget(guide)
+        layout.addWidget(guide_card)
+
+        form_card = QFrame()
+        form_card.setObjectName("SectionCard")
+        fc_layout = QVBoxLayout(form_card)
+        fc_layout.setContentsMargins(20, 18, 20, 18)
+        fc_layout.setSpacing(14)
 
         form = QFormLayout()
+        form.setSpacing(10)
         secrets = self.controller.load_secrets()
         self.tg_token_edit = QLineEdit(str(secrets.get("bot_token", "")))
         self.tg_token_edit.setEchoMode(QLineEdit.EchoMode.Password)
@@ -530,9 +585,10 @@ class MainWindow(QMainWindow):
         form.addRow("API Hash:", self.tg_api_hash_edit)
         form.addRow("Private Channel ID:", self.tg_channel_edit)
         form.addRow("Local Bot API Binary:", self.tg_exe_edit)
-        layout.addLayout(form)
+        fc_layout.addLayout(form)
 
         btns = QHBoxLayout()
+        btns.setSpacing(10)
         save_btn = QPushButton("Save Credentials (DPAPI)")
         save_btn.clicked.connect(self._save_telegram_settings)
         test_btn = QPushButton("Test Telegram Connection")
@@ -541,7 +597,8 @@ class MainWindow(QMainWindow):
         btns.addWidget(save_btn)
         btns.addWidget(test_btn)
         btns.addStretch()
-        layout.addLayout(btns)
+        fc_layout.addLayout(btns)
+        layout.addWidget(form_card)
         layout.addStretch()
         self.stack.addWidget(page)
 
@@ -549,11 +606,22 @@ class MainWindow(QMainWindow):
 
     def _build_sync_page(self) -> None:
         page = QWidget()
+        page.setObjectName("PageWidget")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.addWidget(QLabel("Cloudflare Metadata Synchronization", styleSheet="font-size: 20px; font-weight: 700;"))
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(16)
+        title = QLabel("Cloudflare Metadata Synchronization")
+        title.setObjectName("PageTitle")
+        layout.addWidget(title)
+
+        form_card = QFrame()
+        form_card.setObjectName("SectionCard")
+        fc_layout = QVBoxLayout(form_card)
+        fc_layout.setContentsMargins(20, 18, 20, 18)
+        fc_layout.setSpacing(14)
 
         form = QFormLayout()
+        form.setSpacing(10)
         self.cloud_url_edit = QLineEdit(self.controller.settings.cloud_api_url)
         self.cloud_url_edit.setPlaceholderText("https://telegram-drive-metadata.<subdomain>.workers.dev")
         self.sync_email_edit = QLineEdit()
@@ -571,9 +639,10 @@ class MainWindow(QMainWindow):
         form.addRow("This PC Name:", self.sync_device_edit)
         form.addRow("Sync Interval (seconds):", self.sync_interval_spin)
         form.addRow("Current Sequence Cursor:", self.sync_cursor_lbl)
-        layout.addLayout(form)
+        fc_layout.addLayout(form)
 
         btns = QHBoxLayout()
+        btns.setSpacing(10)
         reg_btn = QPushButton("Register Workspace (First PC)")
         reg_btn.clicked.connect(lambda: self._cloud_auth(register=True))
         login_btn = QPushButton("Login This PC")
@@ -589,7 +658,8 @@ class MainWindow(QMainWindow):
         btns.addWidget(save_sync)
         btns.addWidget(now_btn)
         btns.addStretch()
-        layout.addLayout(btns)
+        fc_layout.addLayout(btns)
+        layout.addWidget(form_card)
         layout.addStretch()
         self.stack.addWidget(page)
 
@@ -597,11 +667,22 @@ class MainWindow(QMainWindow):
 
     def _build_cache_page(self) -> None:
         page = QWidget()
+        page.setObjectName("PageWidget")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.addWidget(QLabel("Cache Management", styleSheet="font-size: 20px; font-weight: 700;"))
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(16)
+        title = QLabel("Cache Management")
+        title.setObjectName("PageTitle")
+        layout.addWidget(title)
+
+        form_card = QFrame()
+        form_card.setObjectName("SectionCard")
+        fc_layout = QVBoxLayout(form_card)
+        fc_layout.setContentsMargins(20, 18, 20, 18)
+        fc_layout.setSpacing(14)
 
         form = QFormLayout()
+        form.setSpacing(10)
         self.cache_dir_lbl = QLabel(str(self.controller.config.cache_dir))
         self.cache_used_lbl = QLabel("0 B")
         self.cache_limit_gb = QSpinBox()
@@ -610,9 +691,10 @@ class MainWindow(QMainWindow):
         form.addRow("Cache Directory:", self.cache_dir_lbl)
         form.addRow("Current Usage:", self.cache_used_lbl)
         form.addRow("Max Cache Size (GB):", self.cache_limit_gb)
-        layout.addLayout(form)
+        fc_layout.addLayout(form)
 
         btns = QHBoxLayout()
+        btns.setSpacing(10)
         save_cache = QPushButton("Save Limit")
         save_cache.clicked.connect(self._save_cache_limit)
         clear_btn = QPushButton("Clear Unpinned Cache")
@@ -621,7 +703,8 @@ class MainWindow(QMainWindow):
         btns.addWidget(save_cache)
         btns.addWidget(clear_btn)
         btns.addStretch()
-        layout.addLayout(btns)
+        fc_layout.addLayout(btns)
+        layout.addWidget(form_card)
         layout.addStretch()
         self.stack.addWidget(page)
 
@@ -629,11 +712,22 @@ class MainWindow(QMainWindow):
 
     def _build_settings_page(self) -> None:
         page = QWidget()
+        page.setObjectName("PageWidget")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.addWidget(QLabel("Application Settings", styleSheet="font-size: 20px; font-weight: 700;"))
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(16)
+        title = QLabel("Application Settings")
+        title.setObjectName("PageTitle")
+        layout.addWidget(title)
+
+        form_card = QFrame()
+        form_card.setObjectName("SectionCard")
+        fc_layout = QVBoxLayout(form_card)
+        fc_layout.setContentsMargins(20, 18, 20, 18)
+        fc_layout.setSpacing(14)
 
         form = QFormLayout()
+        form.setSpacing(10)
         self.drive_letter_edit = QLineEdit(self.controller.settings.drive_letter)
         self.autostart_chk = QCheckBox("Start automatically after Windows login")
         self.autostart_chk.setChecked(is_autostart_enabled() or self.controller.settings.auto_start)
@@ -647,11 +741,12 @@ class MainWindow(QMainWindow):
         form.addRow("Startup:", self.autostart_chk)
         form.addRow("Theme:", self.theme_combo)
         form.addRow("App Version:", QLabel(f"v{__version__}"))
-        layout.addLayout(form)
+        fc_layout.addLayout(form)
 
         save_btn = QPushButton("Save Settings")
         save_btn.clicked.connect(self._save_general_settings)
-        layout.addWidget(save_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        fc_layout.addWidget(save_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(form_card)
         layout.addStretch()
         self.stack.addWidget(page)
 

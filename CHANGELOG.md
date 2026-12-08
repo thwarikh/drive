@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0] - 2026-12-08
+### Changed
+- Full modern UI overhaul (`windows_client/gui/theme.py`, `main_window.py`):
+  - Elevated Dashboard metric cards, Quick Actions card, and modern section cards on all form pages.
+  - Sleek sidebar with icons, no scrollbar clipping, and visible Storage card + version footer.
+  - Refined pill search bar, modern table borders, and crisp Light/Dark slate-blue themes.
+
 ## [1.3.0] - 2026-12-08
 ### Fixed & Added
 - Fixed duplicate device entries on re-login in Cloudflare backend (`cloud_backend/src/auth.ts`, `routes.ts`) and added **Revoke Selected** action in Connected Devices.
