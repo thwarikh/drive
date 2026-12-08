@@ -40,8 +40,9 @@ class TransferCancelledError(RuntimeError):
 
 
 _T = TypeVar("_T")
-_PART_SIZE = 512 * 1024  # 512 KB (Telegram max chunk size)
-_PARALLEL_WORKERS = 8
+_PART_SIZE = 512 * 1024  # 512 KB (Telegram max universal chunk size)
+_PARALLEL_WORKERS = 16
+_PIPELINE_DEPTH = 2
 _PARALLEL_THRESHOLD = 1024 * 1024  # 1 MB
 
 
@@ -201,13 +202,8 @@ class TelegramMtprotoClient:
         async def _worker(sender: MTProtoSender) -> None:
             nonlocal uploaded_bytes
             with file_path.open("rb") as fh:
-                while True:
-                    if cancel_check and cancel_check():
-                        raise TransferCancelledError("Upload cancelled by user")
-                    try:
-                        part_idx = work_q.get_nowait()
-                    except asyncio.QueueEmpty:
-                        break
+                async def _send_part(part_idx: int) -> None:
+                    nonlocal uploaded_bytes
                     fh.seek(part_idx * _PART_SIZE)
                     chunk = fh.read(_PART_SIZE)
                     req = (
@@ -223,6 +219,19 @@ class TelegramMtprotoClient:
                         if progress_callback:
                             progress_callback(uploaded_bytes, size_bytes)
                     work_q.task_done()
+
+                while True:
+                    if cancel_check and cancel_check():
+                        raise TransferCancelledError("Upload cancelled by user")
+                    batch: list[int] = []
+                    for _ in range(_PIPELINE_DEPTH):
+                        try:
+                            batch.append(work_q.get_nowait())
+                        except asyncio.QueueEmpty:
+                            break
+                    if not batch:
+                        break
+                    await asyncio.gather(*(_send_part(idx) for idx in batch))
 
         try:
             await asyncio.gather(*(_worker(s) for s in senders))
@@ -346,13 +355,8 @@ class TelegramMtprotoClient:
                     async def _dl_worker(sender: MTProtoSender) -> None:
                         nonlocal downloaded
                         with dest_path.open("r+b") as fh:
-                            while True:
-                                if cancel_check and cancel_check():
-                                    raise TransferCancelledError("Download cancelled by user")
-                                try:
-                                    idx = work_q.get_nowait()
-                                except asyncio.QueueEmpty:
-                                    break
+                            async def _fetch_part(idx: int) -> None:
+                                nonlocal downloaded
                                 offset = idx * _PART_SIZE
                                 res = await sender.send(
                                     GetFileRequest(
@@ -371,6 +375,19 @@ class TelegramMtprotoClient:
                                     if progress_callback:
                                         progress_callback(downloaded, total_size)
                                 work_q.task_done()
+
+                            while True:
+                                if cancel_check and cancel_check():
+                                    raise TransferCancelledError("Download cancelled by user")
+                                batch: list[int] = []
+                                for _ in range(_PIPELINE_DEPTH):
+                                    try:
+                                        batch.append(work_q.get_nowait())
+                                    except asyncio.QueueEmpty:
+                                        break
+                                if not batch:
+                                    break
+                                await asyncio.gather(*(_fetch_part(idx) for idx in batch))
 
                     try:
                         await asyncio.gather(*(_dl_worker(s) for s in senders))
