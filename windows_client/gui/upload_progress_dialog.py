@@ -46,24 +46,26 @@ class SpeedGraphWidget(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setFixedHeight(108)
-        # Store (progress_ratio, speed_mbps) points as transfer progresses 0..1
-        self._points: list[tuple[float, float]] = [(0.0, 0.0)]
+        self._points: list[tuple[float, float]] = []
         self._progress_ratio: float = 0.0
         self._speed_text: str = "Speed: 0.00 MB/s"
 
     def push_sample(self, speed_mbps: float, progress_ratio: float) -> None:
         ratio = min(max(progress_ratio, 0.0), 1.0)
         spd = max(0.0, speed_mbps)
-        if not self._points or ratio >= self._points[-1][0]:
+        if not self._points:
+            self._points.append((0.0, spd))
+        if ratio >= self._points[-1][0]:
             self._points.append((ratio, spd))
-        if len(self._points) > 120:
-            self._points = self._points[-120:]
+        # Downsample only if extremely long (> 2000 points), preserving full 0..1 span
+        if len(self._points) > 2000:
+            self._points = self._points[::2]
         self._progress_ratio = ratio
         self._speed_text = f"Speed: {spd:.2f} MB/s"
         self.update()
 
     def reset(self) -> None:
-        self._points = [(0.0, 0.0)]
+        self._points = []
         self._progress_ratio = 0.0
         self._speed_text = "Speed: 0.00 MB/s"
         self.update()
