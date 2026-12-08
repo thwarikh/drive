@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -24,7 +24,9 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListView,
     QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -380,6 +382,18 @@ class MainWindow(QMainWindow):
         up_btn = QPushButton("Root")
         up_btn.setObjectName("SecondaryButton")
         up_btn.clicked.connect(lambda: self._load_drive_folder(None))
+
+        self.details_view_btn = QPushButton("Details")
+        self.details_view_btn.setObjectName("ViewToggleBtn")
+        self.details_view_btn.setCheckable(True)
+        self.details_view_btn.setChecked(True)
+        self.details_view_btn.clicked.connect(lambda: self._set_drive_view("details"))
+
+        self.grid_view_btn = QPushButton("Grid")
+        self.grid_view_btn.setObjectName("ViewToggleBtn")
+        self.grid_view_btn.setCheckable(True)
+        self.grid_view_btn.clicked.connect(lambda: self._set_drive_view("grid"))
+
         new_folder_btn = QPushButton("New Folder")
         new_folder_btn.setObjectName("SecondaryButton")
         new_folder_btn.clicked.connect(self._create_folder_prompt)
@@ -388,10 +402,14 @@ class MainWindow(QMainWindow):
 
         top.addLayout(title_box)
         top.addStretch()
+        top.addWidget(self.details_view_btn)
+        top.addWidget(self.grid_view_btn)
         top.addWidget(up_btn)
         top.addWidget(new_folder_btn)
         top.addWidget(upload_btn)
         layout.addLayout(top)
+
+        self.drive_view_stack = QStackedWidget()
 
         self.drive_table = QTableWidget(0, 4)
         self.drive_table.setHorizontalHeaderLabels(["Name", "Type", "Size", "Modified"])
@@ -401,7 +419,21 @@ class MainWindow(QMainWindow):
         self.drive_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.drive_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.drive_table.doubleClicked.connect(self._on_drive_double_click)
-        layout.addWidget(self.drive_table)
+        self.drive_view_stack.addWidget(self.drive_table)
+
+        self.drive_grid = QListWidget()
+        self.drive_grid.setObjectName("DriveGrid")
+        self.drive_grid.setViewMode(QListView.ViewMode.IconMode)
+        self.drive_grid.setResizeMode(QListView.ResizeMode.Adjust)
+        self.drive_grid.setMovement(QListView.Movement.Static)
+        self.drive_grid.setWordWrap(True)
+        self.drive_grid.setSpacing(10)
+        self.drive_grid.setIconSize(QSize(56, 56))
+        self.drive_grid.setGridSize(QSize(136, 118))
+        self.drive_grid.itemDoubleClicked.connect(self._on_drive_grid_double_click)
+        self.drive_view_stack.addWidget(self.drive_grid)
+
+        layout.addWidget(self.drive_view_stack)
         self.stack.addWidget(page)
 
     # --- 3. Transfers ---
@@ -447,15 +479,23 @@ class MainWindow(QMainWindow):
         top = QHBoxLayout()
         top.addWidget(QLabel("Connected Devices", styleSheet="font-size: 20px; font-weight: 700;"))
         top.addStretch()
+        revoke_btn = QPushButton("Revoke Selected")
+        revoke_btn.setObjectName("DangerButton")
+        revoke_btn.clicked.connect(self._revoke_selected_device)
         ref = QPushButton("Refresh Devices")
         ref.setObjectName("SecondaryButton")
         ref.clicked.connect(self._refresh_devices)
+        top.addWidget(revoke_btn)
         top.addWidget(ref)
         layout.addLayout(top)
 
         self.devices_table = QTableWidget(0, 4)
         self.devices_table.setHorizontalHeaderLabels(["Device Name", "OS", "Status", "Last Seen"])
         self.devices_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.devices_table.verticalHeader().setVisible(False)
+        self.devices_table.setShowGrid(False)
+        self.devices_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.devices_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         layout.addWidget(self.devices_table)
         self.stack.addWidget(page)
 
@@ -681,6 +721,12 @@ class MainWindow(QMainWindow):
         self._load_drive_folder(self.current_folder_id)
         self._refresh_transfers()
 
+    def _set_drive_view(self, mode: str) -> None:
+        is_grid = mode == "grid"
+        self.details_view_btn.setChecked(not is_grid)
+        self.grid_view_btn.setChecked(is_grid)
+        self.drive_view_stack.setCurrentIndex(1 if is_grid else 0)
+
     def _on_search_changed(self, text: str) -> None:
         if text.strip() and self.stack.currentIndex() != 1:
             self.sidebar.setCurrentRow(1)
@@ -699,6 +745,7 @@ class MainWindow(QMainWindow):
         file_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
 
         self.drive_table.setRowCount(len(folders) + len(files))
+        self.drive_grid.clear()
         row = 0
         for fld in folders:
             item = QTableWidgetItem(dir_icon, fld["name"])
@@ -710,6 +757,11 @@ class MainWindow(QMainWindow):
                 row, 3, QTableWidgetItem(datetime.fromtimestamp(fld["updated_at"]).strftime("%Y-%m-%d %H:%M"))
             )
             self.drive_table.setRowHeight(row, 38)
+
+            gitem = QListWidgetItem(dir_icon, fld["name"])
+            gitem.setData(Qt.ItemDataRole.UserRole, ("folder", fld["id"]))
+            gitem.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
+            self.drive_grid.addItem(gitem)
             row += 1
         for fil in files:
             item = QTableWidgetItem(file_icon, fil["name"])
@@ -721,6 +773,12 @@ class MainWindow(QMainWindow):
                 row, 3, QTableWidgetItem(datetime.fromtimestamp(fil["updated_at"]).strftime("%Y-%m-%d %H:%M"))
             )
             self.drive_table.setRowHeight(row, 38)
+
+            gitem = QListWidgetItem(file_icon, fil["name"])
+            gitem.setData(Qt.ItemDataRole.UserRole, ("file", fil["id"]))
+            gitem.setToolTip(f"{fil['name']} ({_format_bytes(int(fil['size_bytes']))})")
+            gitem.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
+            self.drive_grid.addItem(gitem)
             row += 1
 
     def _on_drive_double_click(self, index) -> None:
@@ -728,6 +786,14 @@ class MainWindow(QMainWindow):
         if not item:
             return
         kind, entity_id = item.data(Qt.ItemDataRole.UserRole)
+        if kind == "folder":
+            self._load_drive_folder(entity_id)
+
+    def _on_drive_grid_double_click(self, item: QListWidgetItem) -> None:
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if not data:
+            return
+        kind, entity_id = data
         if kind == "folder":
             self._load_drive_folder(entity_id)
 
@@ -789,12 +855,31 @@ class MainWindow(QMainWindow):
             devices = self.controller.cloud_client.list_devices()
             self.devices_table.setRowCount(len(devices))
             for r, dev in enumerate(devices):
-                self.devices_table.setItem(r, 0, QTableWidgetItem(dev["device_name"]))
+                name_item = QTableWidgetItem(dev["device_name"])
+                name_item.setData(Qt.ItemDataRole.UserRole, dev["id"])
+                self.devices_table.setItem(r, 0, name_item)
                 self.devices_table.setItem(r, 1, QTableWidgetItem(dev["os_version"]))
                 self.devices_table.setItem(r, 2, QTableWidgetItem("Revoked" if dev["is_revoked"] else "Active"))
                 self.devices_table.setItem(
                     r, 3, QTableWidgetItem(datetime.fromtimestamp(dev["last_seen_at"]).strftime("%Y-%m-%d %H:%M"))
                 )
+        except Exception as exc:
+            QMessageBox.warning(self, "Error", str(exc))
+
+    def _revoke_selected_device(self) -> None:
+        if not self.controller.cloud_client:
+            return
+        row = self.devices_table.currentRow()
+        if row < 0:
+            QMessageBox.information(self, "Select Device", "Select a device row to revoke.")
+            return
+        item = self.devices_table.item(row, 0)
+        if not item:
+            return
+        device_id = item.data(Qt.ItemDataRole.UserRole)
+        try:
+            self.controller.cloud_client.revoke_device(device_id)
+            self._refresh_devices()
         except Exception as exc:
             QMessageBox.warning(self, "Error", str(exc))
 

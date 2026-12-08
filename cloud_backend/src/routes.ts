@@ -47,11 +47,29 @@ async function checkIdempotentOperation(
 export async function listDevices(env: Env, ctx: AuthContext): Promise<Response> {
   const { results } = await env.DB.prepare(
     `SELECT id, device_name, os_version, is_revoked, last_seen_at, created_at
-     FROM devices WHERE workspace_id = ? ORDER BY created_at ASC`
+     FROM devices
+     WHERE workspace_id = ? AND is_revoked = 0
+     ORDER BY last_seen_at DESC, created_at DESC`
   )
     .bind(ctx.workspaceId)
-    .all();
-  return jsonResponse({ devices: results });
+    .all<{
+      id: string;
+      device_name: string;
+      os_version: string;
+      is_revoked: number;
+      last_seen_at: number;
+      created_at: number;
+    }>();
+
+  const seen = new Set<string>();
+  const uniqueDevices = results.filter((dev) => {
+    const key = `${dev.device_name}::${dev.os_version}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+
+  return jsonResponse({ devices: uniqueDevices });
 }
 
 export async function createDevice(req: Request, env: Env, ctx: AuthContext): Promise<Response> {

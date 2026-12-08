@@ -141,8 +141,49 @@ QFrame#ContentSurface {
     border: 1px solid #e0e3eb;
     border-radius: 16px;
 }
-QFrame#ContentSurface QWidget {
+QStackedWidget, QWidget#PageWidget, QLabel, QCheckBox {
     background-color: transparent;
+}
+
+QListWidget#DriveGrid {
+    background-color: transparent;
+    border: none;
+    outline: none;
+}
+QListWidget#DriveGrid::item {
+    background-color: #f8fafd;
+    color: #1f1f1f;
+    border: 1px solid #e0e3eb;
+    border-radius: 12px;
+    padding: 10px;
+    margin: 6px;
+}
+QListWidget#DriveGrid::item:hover {
+    background-color: #edf2fa;
+    border-color: #c2d4f0;
+}
+QListWidget#DriveGrid::item:selected {
+    background-color: #c2e7ff;
+    color: #001d35;
+    border-color: #0b57d0;
+}
+
+QPushButton#ViewToggleBtn {
+    background-color: #ffffff;
+    color: #444746;
+    border: 1px solid #dadce0;
+    border-radius: 16px;
+    padding: 6px 14px;
+    font-weight: 500;
+}
+QPushButton#ViewToggleBtn:hover {
+    background-color: #f0f4f9;
+}
+QPushButton#ViewToggleBtn:checked {
+    background-color: #c2e7ff;
+    color: #001d35;
+    border-color: #0b57d0;
+    font-weight: 600;
 }
 
 QGroupBox {
@@ -182,7 +223,8 @@ QPushButton {
     color: #ffffff;
     border: none;
     border-radius: 18px;
-    padding: 7px 16px;
+    padding: 8px 18px;
+    min-height: 20px;
     font-weight: 600;
 }
 QPushButton:hover {
@@ -201,7 +243,8 @@ QPushButton#SecondaryButton {
     color: #1f1f1f;
     border: 1px solid #dadce0;
     border-radius: 18px;
-    padding: 6px 14px;
+    padding: 7px 16px;
+    min-height: 20px;
     font-weight: 500;
 }
 QPushButton#SecondaryButton:hover {
@@ -410,8 +453,49 @@ QFrame#ContentSurface {
     border: 1px solid #2d2e30;
     border-radius: 16px;
 }
-QFrame#ContentSurface QWidget {
+QStackedWidget, QWidget#PageWidget, QLabel, QCheckBox {
     background-color: transparent;
+}
+
+QListWidget#DriveGrid {
+    background-color: transparent;
+    border: none;
+    outline: none;
+}
+QListWidget#DriveGrid::item {
+    background-color: #252628;
+    color: #e3e3e3;
+    border: 1px solid #353739;
+    border-radius: 12px;
+    padding: 10px;
+    margin: 6px;
+}
+QListWidget#DriveGrid::item:hover {
+    background-color: #2e3033;
+    border-color: #5f6368;
+}
+QListWidget#DriveGrid::item:selected {
+    background-color: #004a77;
+    color: #c2e7ff;
+    border-color: #a8c7fa;
+}
+
+QPushButton#ViewToggleBtn {
+    background-color: #282a2c;
+    color: #c4c7c5;
+    border: 1px solid #3c4043;
+    border-radius: 16px;
+    padding: 6px 14px;
+    font-weight: 500;
+}
+QPushButton#ViewToggleBtn:hover {
+    background-color: #323538;
+}
+QPushButton#ViewToggleBtn:checked {
+    background-color: #004a77;
+    color: #c2e7ff;
+    border-color: #a8c7fa;
+    font-weight: 600;
 }
 
 QGroupBox {
@@ -451,7 +535,8 @@ QPushButton {
     color: #062e6f;
     border: none;
     border-radius: 18px;
-    padding: 7px 16px;
+    padding: 8px 18px;
+    min-height: 20px;
     font-weight: 600;
 }
 QPushButton:hover {
@@ -470,7 +555,8 @@ QPushButton#SecondaryButton {
     color: #e3e3e3;
     border: 1px solid #3c4043;
     border-radius: 18px;
-    padding: 6px 14px;
+    padding: 7px 16px;
+    min-height: 20px;
     font-weight: 500;
 }
 QPushButton#SecondaryButton:hover {

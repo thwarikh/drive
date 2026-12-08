@@ -1,6 +1,6 @@
 ; Telegram Drive - Full Offline Windows x64 Installer (Inno Setup 6)
 #define MyAppName "Telegram Drive"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "Telegram Drive"
 #define MyAppExeName "TelegramDrive.exe"
 

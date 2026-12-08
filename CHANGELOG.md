@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.0] - 2026-12-08
+### Fixed & Added
+- Fixed duplicate device entries on re-login in Cloudflare backend (`cloud_backend/src/auth.ts`, `routes.ts`) and added **Revoke Selected** action in Connected Devices.
+- Fixed primary/secondary/danger button styling inside `ContentSurface` (`windows_client/gui/theme.py`) so all buttons render with proper Google Drive pill fills and contrast.
+- Added **Details / Grid** view switcher in `My Drive` (`windows_client/gui/main_window.py`).
+
 ## [1.2.0] - 2026-12-08
 ### Changed
 - Redesigned desktop UI (`windows_client/gui/main_window.py`, `theme.py`) to match Google Drive (top Search in Drive bar, `+ New` button, pill navigation sidebar, real-time Storage usage meter, clean rounded content surface, and visible `v1.2.0` version badges).

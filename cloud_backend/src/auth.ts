@@ -118,20 +118,47 @@ export async function handleLogin(req: Request, env: Env): Promise<Response> {
     throw new HttpError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
   }
 
-  const deviceId = newUuid();
   const now = nowUnix();
   const rawToken = generateDeviceToken();
   const tokenHash = await sha256Hex(rawToken);
 
-  await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO devices (id, workspace_id, device_name, os_version, token_hash, is_revoked, last_seen_at, created_at)
-       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`
-    ).bind(deviceId, ws.id, deviceName, osVersion, tokenHash, now, now),
-    env.DB.prepare(
-      `INSERT INTO sync_cursors (device_id, workspace_id, last_seq, updated_at) VALUES (?, ?, 0, ?)`
-    ).bind(deviceId, ws.id, now),
-  ]);
+  const existing = await env.DB.prepare(
+    `SELECT id FROM devices
+     WHERE workspace_id = ? AND device_name = ? AND os_version = ? AND is_revoked = 0
+     ORDER BY last_seen_at DESC LIMIT 1`
+  )
+    .bind(ws.id, deviceName, osVersion)
+    .first<{ id: string }>();
+
+  let deviceId: string;
+  if (existing) {
+    deviceId = existing.id;
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE devices SET token_hash = ?, last_seen_at = ? WHERE id = ?`).bind(
+        tokenHash,
+        now,
+        deviceId
+      ),
+      env.DB.prepare(
+        `UPDATE devices SET is_revoked = 1
+         WHERE workspace_id = ? AND device_name = ? AND os_version = ? AND id != ? AND is_revoked = 0`
+      ).bind(ws.id, deviceName, osVersion, deviceId),
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO sync_cursors (device_id, workspace_id, last_seq, updated_at) VALUES (?, ?, 0, ?)`
+      ).bind(deviceId, ws.id, now),
+    ]);
+  } else {
+    deviceId = newUuid();
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO devices (id, workspace_id, device_name, os_version, token_hash, is_revoked, last_seen_at, created_at)
+         VALUES (?, ?, ?, ?, ?, 0, ?, ?)`
+      ).bind(deviceId, ws.id, deviceName, osVersion, tokenHash, now, now),
+      env.DB.prepare(
+        `INSERT INTO sync_cursors (device_id, workspace_id, last_seq, updated_at) VALUES (?, ?, 0, ?)`
+      ).bind(deviceId, ws.id, now),
+    ]);
+  }
 
   return jsonResponse({
     workspace_id: ws.id,
