@@ -580,6 +580,7 @@ class TelegramDriveOperations(BaseFileSystemOperations):
 
         if not file_context.is_dir and file_context.entity_id and self.cache_manager:
             self.cache_manager.unpin(file_context.entity_id)
+            self.cache_manager.evict_file(file_context.entity_id)
 
 
 def mount_drive(

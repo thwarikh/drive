@@ -38,7 +38,7 @@ class CacheManager:
         self.on_progress = on_progress
         self._file_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
-        self._pinned_files: set[str] = set()
+        self._pin_counts: dict[str, int] = {}
         self._cancelled_downloads: set[str] = set()
 
     def cancel(self, file_id: str) -> None:
@@ -57,11 +57,31 @@ class CacheManager:
 
     def pin(self, file_id: str) -> None:
         with self._locks_guard:
-            self._pinned_files.add(file_id)
+            self._pin_counts[file_id] = self._pin_counts.get(file_id, 0) + 1
 
     def unpin(self, file_id: str) -> None:
         with self._locks_guard:
-            self._pinned_files.discard(file_id)
+            count = self._pin_counts.get(file_id, 0)
+            if count <= 1:
+                self._pin_counts.pop(file_id, None)
+            else:
+                self._pin_counts[file_id] = count - 1
+
+    def evict_file(self, file_id: str) -> bool:
+        """Delete a single file from local cache immediately if no handle has it pinned."""
+        with self._locks_guard:
+            if self._pin_counts.get(file_id, 0) > 0:
+                return False
+        entry = self.db.get_cache_entry(file_id)
+        if entry:
+            Path(entry["local_path"]).unlink(missing_ok=True)
+            self.db.delete_cache_entry(file_id)
+            return True
+        path = self.cache_path_for(file_id)
+        if path.exists():
+            path.unlink(missing_ok=True)
+            return True
+        return False
 
     def cache_path_for(self, file_id: str) -> Path:
         return self.cache_dir / f"{file_id}.bin"
@@ -212,7 +232,7 @@ class CacheManager:
             if fid == exclude_file_id:
                 continue
             with self._locks_guard:
-                if fid in self._pinned_files:
+                if self._pin_counts.get(fid, 0) > 0:
                     continue
             path = Path(entry["local_path"])
             if path.exists():
@@ -228,7 +248,7 @@ class CacheManager:
         for entry in self.db.list_cache_lru():
             fid = entry["file_id"]
             with self._locks_guard:
-                if fid in self._pinned_files:
+                if self._pin_counts.get(fid, 0) > 0:
                     continue
             path = Path(entry["local_path"])
             if path.exists():
