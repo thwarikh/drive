@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, Coroutine, TypeVar
 
 from telethon import TelegramClient
+from telethon.errors import FloodWaitError
 from telethon.network import MTProtoSender
 from telethon.sessions import MemorySession
 from telethon.tl.alltlobjects import LAYER
@@ -43,6 +44,8 @@ _T = TypeVar("_T")
 _PART_SIZE = 512 * 1024  # 512 KB (Telegram max universal chunk size)
 _PARALLEL_WORKERS = 16
 _PIPELINE_DEPTH = 2
+_CHUNK_TIMEOUT_SECONDS = 25.0
+_MAX_PART_RETRIES = 3
 _PARALLEL_THRESHOLD = 1024 * 1024  # 1 MB
 
 
@@ -177,6 +180,27 @@ class TelegramMtprotoClient:
 
         return self._run(_op())
 
+    async def _send_with_retry(
+        self,
+        sender: MTProtoSender,
+        req: Any,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> Any:
+        """Send an MTProto chunk request with timeout and transient error / FloodWait retries."""
+        for attempt in range(_MAX_PART_RETRIES):
+            if cancel_check and cancel_check():
+                raise TransferCancelledError("Transfer cancelled by user")
+            try:
+                return await asyncio.wait_for(sender.send(req), timeout=_CHUNK_TIMEOUT_SECONDS)
+            except FloodWaitError as exc:
+                if attempt + 1 >= _MAX_PART_RETRIES:
+                    raise
+                await asyncio.sleep(min(float(exc.seconds) + 0.5, 30.0))
+            except (asyncio.TimeoutError, ConnectionError, OSError):
+                if attempt + 1 >= _MAX_PART_RETRIES:
+                    raise
+                await asyncio.sleep(0.5 * (attempt + 1))
+
     async def _parallel_upload(
         self,
         client: TelegramClient,
@@ -211,7 +235,7 @@ class TelegramMtprotoClient:
                         if is_big
                         else SaveFilePartRequest(tg_file_id, part_idx, chunk)
                     )
-                    await sender.send(req)
+                    await self._send_with_retry(sender, req, cancel_check)
                     if cancel_check and cancel_check():
                         raise TransferCancelledError("Upload cancelled by user")
                     async with uploaded_lock:
@@ -236,7 +260,10 @@ class TelegramMtprotoClient:
         try:
             await asyncio.gather(*(_worker(s) for s in senders))
         finally:
-            await self._close_senders(senders)
+            try:
+                await asyncio.wait_for(self._close_senders(senders), timeout=5.0)
+            except Exception:
+                pass
 
         if is_big:
             return InputFileBig(id=tg_file_id, parts=total_parts, name=file_path.name)
@@ -358,12 +385,14 @@ class TelegramMtprotoClient:
                             async def _fetch_part(idx: int) -> None:
                                 nonlocal downloaded
                                 offset = idx * _PART_SIZE
-                                res = await sender.send(
+                                res = await self._send_with_retry(
+                                    sender,
                                     GetFileRequest(
                                         location=location,
                                         offset=offset,
                                         limit=_PART_SIZE,
-                                    )
+                                    ),
+                                    cancel_check,
                                 )
                                 if cancel_check and cancel_check():
                                     raise TransferCancelledError("Download cancelled by user")
@@ -392,7 +421,10 @@ class TelegramMtprotoClient:
                     try:
                         await asyncio.gather(*(_dl_worker(s) for s in senders))
                     finally:
-                        await self._close_senders(senders)
+                        try:
+                            await asyncio.wait_for(self._close_senders(senders), timeout=5.0)
+                        except Exception:
+                            pass
                     return dest_path
                 except TransferCancelledError:
                     raise

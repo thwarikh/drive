@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
 import inspect
 import logging
@@ -39,6 +40,8 @@ class CacheManager:
         self._file_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         self._pin_counts: dict[str, int] = {}
+        self._probe_tracker: dict[str, tuple[int, int]] = {}
+        self._probe_cache: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
         self._cancelled_downloads: set[str] = set()
 
     def cancel(self, file_id: str) -> None:
@@ -70,6 +73,7 @@ class CacheManager:
     def evict_file(self, file_id: str) -> bool:
         """Delete a single file from local cache immediately if no handle has it pinned."""
         with self._locks_guard:
+            self._probe_tracker.pop(file_id, None)
             if self._pin_counts.get(file_id, 0) > 0:
                 return False
         entry = self.db.get_cache_entry(file_id)
@@ -205,17 +209,84 @@ class CacheManager:
             self.evict_if_needed(exclude_file_id=file_id)
             return dest_path
 
+    def _read_probe_range(self, file_rec: dict[str, Any], offset: int, length: int) -> bytes:
+        """Serve small Explorer header/icon/metadata reads via MTProto range streaming without full-file download."""
+        file_id = file_rec["id"]
+        version = int(file_rec.get("version", 1))
+        file_size = int(file_rec.get("size_bytes", 0) or 0)
+        block_size = 256 * 1024
+        end = min(file_size, offset + length)
+        if offset >= end:
+            return b""
+
+        out = bytearray()
+        pos = offset
+        while pos < end:
+            block_offset = (pos // block_size) * block_size
+            key = (file_id, version, block_offset)
+            with self._locks_guard:
+                block = self._probe_cache.get(key)
+                if block is not None:
+                    self._probe_cache.move_to_end(key)
+            if block is None:
+                fetch_len = min(block_size, file_size - block_offset)
+                block = self.telegram_client.download_range(
+                    channel_id=str(file_rec["telegram_channel_id"]),
+                    message_id=int(file_rec["telegram_message_id"]),
+                    offset=block_offset,
+                    length=fetch_len,
+                )
+                with self._locks_guard:
+                    self._probe_cache[key] = block
+                    self._probe_cache.move_to_end(key)
+                    while len(self._probe_cache) > 32:
+                        self._probe_cache.popitem(last=False)
+            in_block_start = pos - block_offset
+            in_block_end = min(len(block), end - block_offset)
+            if in_block_end <= in_block_start:
+                break
+            out.extend(block[in_block_start:in_block_end])
+            pos += in_block_end - in_block_start
+        return bytes(out)
+
     def read_range(self, file_rec: dict[str, Any], offset: int, length: int) -> bytes:
         """Read a byte range from the cached file using seekable file I/O."""
         if offset < 0 or length < 0:
             raise ValueError("offset and length must be non-negative")
         if length == 0:
             return b""
+
+        file_id = file_rec["id"]
+        version = int(file_rec.get("version", 1))
+        file_size = int(file_rec.get("size_bytes", 0) or 0)
+
+        if (
+            not self.is_cached(file_id, version)
+            and file_size > 2 * 1024 * 1024
+            and length <= 256 * 1024
+            and hasattr(self.telegram_client, "download_range")
+            and file_rec.get("telegram_channel_id")
+            and file_rec.get("telegram_message_id")
+        ):
+            with self._locks_guard:
+                last_end, seq_bytes = self._probe_tracker.get(file_id, (-1, 0))
+                new_seq = (seq_bytes + length) if offset == last_end else length
+                is_probe = new_seq < 512 * 1024
+                if is_probe:
+                    self._probe_tracker[file_id] = (offset + length, new_seq)
+                else:
+                    self._probe_tracker.pop(file_id, None)
+            if is_probe:
+                try:
+                    return self._read_probe_range(file_rec, offset, length)
+                except Exception as exc:
+                    logger.warning("Probe range read failed for %s, falling back to full cache: %s", file_id, exc)
+
         cached_path = self.ensure_cached(file_rec)
         with cached_path.open("rb") as fh:
             fh.seek(offset)
             data = fh.read(length)
-        self.db.touch_cache_entry(file_rec["id"])
+        self.db.touch_cache_entry(file_id)
         return data
 
     def evict_if_needed(self, *, exclude_file_id: str | None = None) -> int:

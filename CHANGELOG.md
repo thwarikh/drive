@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.5.0] - 2026-12-19
+### Fixed
+- Prevented Windows Explorer header/icon probe reads on `T:` from triggering full-file auto-downloads on startup (`windows_client/cache/manager.py` uses bounded MTProto `download_range` probe caching).
+- Fixed mid-transfer hangs/stucks by adding per-part 25s MTProto request timeouts, automatic retries with `FloodWaitError` backoff, and bounded socket teardown timeouts in `windows_client/telegram/mtproto_client.py`.
+
 ## [1.4.0] - 2026-12-08
 ### Changed
 - Full modern UI overhaul (`windows_client/gui/theme.py`, `main_window.py`):
